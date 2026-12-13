@@ -17,3 +17,21 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+
+  train:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: pip install numpy pytest torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+      # The Python rules must replay the TypeScript games exactly.
+      - run: node scripts/export-traces.ts --games 1000
+      - run: python -m pytest -q
+        working-directory: train
