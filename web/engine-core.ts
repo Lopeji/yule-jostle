@@ -1,0 +1,72 @@
+/**
+ * What the engine worker does, without any worker or DOM globals: the worker
+ * (web/engine-worker.ts) and the main-thread fallback in web/engine-client.ts
+ * both call `handleRequest`, and tests call it directly.
+ */
+import { analyse, legalMoves, mulberry32, pick, searchAgent } from '../src/index.ts';
+import type { Analysis, GameState, Move, Rng } from '../src/index.ts';
+import type { Level } from './contracts.ts';
+
+/** Main thread → worker. */
+export type EngineRequest =
+  | { readonly type: 'analyse'; readonly id: number; readonly state: GameState; readonly timeMs: number }
+  /** `seed` seeds the random tie-breaks (and easy's blunders), so each request is reproducible. */
+  | { readonly type: 'bestMove'; readonly id: number; readonly state: GameState; readonly level: Level; readonly seed: number };
+
+/** Worker → main thread: the answer to request `id`. */
+export type EngineResponse =
+  | { readonly type: 'analysis'; readonly id: number; readonly analysis: Analysis }
+  | { readonly type: 'move'; readonly id: number; readonly move: Move }
+  | { readonly type: 'error'; readonly id: number; readonly message: string };
+
+/** Everything the worker posts: `ready` once its script has loaded, then one response per request. */
+export type WorkerMessage = { readonly type: 'ready' } | EngineResponse;
+
+/** Default thinking time for the eval bar. */
+export const ANALYSIS_TIME_MS = 2000;
+/** The eval bar searches at most this many turns ahead. */
+export const ANALYSIS_MAX_DEPTH = 6;
+/** How often the easy computer plays a random move instead of its best one-turn move. */
+export const EASY_RANDOM_CHANCE = 0.25;
+/** How long the hard computer may spend searching deeper than one turn. */
+export const HARD_TIME_MS = 2500;
+const HARD_DEPTH = 3;
+
+/** Analyse a position for the eval bar, searching deeper until `timeMs` runs out. */
+export function analysePosition(state: GameState, timeMs: number = ANALYSIS_TIME_MS): Analysis {
+  return analyse(state, { maxDepth: ANALYSIS_MAX_DEPTH, timeMs });
+}
+
+/** The computer's move at `level`. Throws if the game is over. `hardTimeMs` is for tests. */
+export function chooseMove(state: GameState, level: Level, rng: Rng, hardTimeMs: number = HARD_TIME_MS): Move {
+  const moves = legalMoves(state);
+  if (moves.length === 0) throw new RangeError('The game is over: there is no move to make');
+  if (moves.length === 1) return moves[0];
+  switch (level) {
+    case 'easy':
+      return rng() < EASY_RANDOM_CHANCE ? pick(moves, rng) : searchAgent({ depth: 1, rng })(state);
+    case 'medium':
+      return searchAgent({ depth: 2, rng })(state);
+    case 'hard':
+      return analyse(state, { maxDepth: HARD_DEPTH, timeMs: hardTimeMs }).best ?? pick(moves, rng);
+    default:
+      throw new RangeError(`Unknown level "${String(level)}"`);
+  }
+}
+
+/** Answer one request. Never throws: a failure comes back as an `error` response. */
+export function handleRequest(request: EngineRequest): EngineResponse {
+  const id = request?.id ?? -1;
+  try {
+    switch (request.type) {
+      case 'analyse':
+        return { type: 'analysis', id, analysis: analysePosition(request.state, request.timeMs) };
+      case 'bestMove':
+        return { type: 'move', id, move: chooseMove(request.state, request.level, mulberry32(request.seed)) };
+      default:
+        throw new RangeError(`Unknown request "${String((request as { type?: unknown }).type)}"`);
+    }
+  } catch (error) {
+    return { type: 'error', id, message: error instanceof Error ? error.message : String(error) };
+  }
+}

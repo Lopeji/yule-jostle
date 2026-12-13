@@ -55,11 +55,27 @@ is no build step.
 
 ```sh
 npm install
-npm run play                                   # you play Frost against the computer
+npm run web                                    # play in the browser at http://localhost:5173
+npm run play                                   # or in the terminal, as Frost against the computer
 npm run play -- --frost greedy --holly minimax --seed 7   # watch the computer play itself
 npm run selfplay -- --games 50 --frost minimax --holly greedy
 npm run check                                  # typecheck + tests
 ```
+
+### In the browser
+
+`npm run web` serves the game at http://localhost:5173 and rebuilds it every
+time you reload. Click a square to hang a bell or place a piece; choose
+between snowball and snowman beside the board. Pick your side, who starts and
+the computer's strength (easy, medium or hard), or play two people on one
+screen. An evaluation bar beside the board shows who the engine thinks is
+ahead: about 1.5 is worth a captured bell, and `W3` means a forced win in
+three turns.
+
+`npm run build:web` writes the whole game as one self-contained file,
+`dist/web/index.html`, that you can open directly or host anywhere.
+
+### In the terminal
 
 In the terminal game you type moves like `bell c4` (hang your bell), `c3`
 (snowball), `c3+` (snowman), `build a3-c3` (choose a row) and `gather c3`
@@ -123,6 +139,21 @@ between two of them. They take a seeded random number generator, so a seed
 replays a game exactly. Computer-only games in the CLI and in `selfplay`
 use a 300-turn limit unless you pass `--turn-limit`.
 
+### Analysis
+
+`analyse(state, { maxDepth, timeMs, onDepth })` searches one more turn at a
+time until it runs out of depth or time, and returns:
+
+- `score`: the advantage, positive for Frost, where a captured bell is about
+  1.5;
+- `win`: a forced win, if the search found one, with the winner and how many
+  of their turns it takes;
+- `best` and `line`: the best move and the line of play it expects;
+- `depth` and `nodes`.
+
+`onDepth` reports each depth as it finishes. A whole-turn search costs about
+0.1 ms a position, so three turns ahead takes well under a second.
+
 ## Project layout
 
 ```
@@ -134,16 +165,23 @@ src/
   position.ts   fromDiagram / toDiagram
   notation.ts   formatMove / parseMove
   render.ts     text board, level map, status line, event commentary
-  ai.ts         random, greedy and minimax players
+  ai.ts         random, greedy and minimax players, analyse
   match.ts      playMatch
   rng.ts        seeded random numbers
   cli.ts        the terminal game
+web/
+  app.ts        the browser game: board, controls, game flow
+  evalbar.ts    the evaluation bar
+  engine-*.ts   the computer player and analysis, in a Web Worker
+  contracts.ts  the interfaces between those parts
+scripts/web.ts        serves or builds the browser game
 scripts/selfplay.ts   computer-vs-computer statistics
 test/                 node:test suites, one test per rule
 ```
 
 ## Status
 
-Version 0.2. The rules are fully implemented and tested. In computer games
+Version 0.3: the rules are fully implemented and tested, and you can play them in
+the terminal or the browser. In computer games
 all three wins happen. Random players mostly win by parade. The greedy and
 minimax players hunt bells hard, so most of their games end in a jingle.

@@ -9,6 +9,25 @@ export type Agent = (state: GameState) => Move;
 
 const WIN = 1_000_000;
 
+/** The engine's verdict on a position, e.g. for an evaluation bar. */
+export interface Analysis {
+  /**
+   * Advantage, positive for Frost: `evaluate` from Frost's side divided by 100, so a captured bell is about 1.5.
+   * It averages the two deepest searches, because a search that ends on the mover's turn flatters the mover.
+   */
+  score: number;
+  /** A forced win the search found: who wins, and in how many of that player's own turns. */
+  win: { player: Player; turns: number } | null;
+  /** The best move for the player to move; null when the game is over. */
+  best: Move | null;
+  /** The expected line of play, starting with `best`. */
+  line: Move[];
+  /** Turns searched ahead in the deepest completed search. */
+  depth: number;
+  /** Positions visited, across all depths. */
+  nodes: number;
+}
+
 export function randomAgent(rng: Rng): Agent {
   return (state) => pick(legalMoves(state), rng);
 }
@@ -71,6 +90,144 @@ function search(state: GameState, depth: number, alpha: number, beta: number, me
     if (beta <= alpha) break;
   }
   return best;
+}
+
+export interface AnalyseOptions {
+  /** Deepest search, in turns. Default 8. */
+  maxDepth?: number;
+  /** Stop searching deeper once this many milliseconds have passed; the last completed depth is reported. No limit by default. */
+  timeMs?: number;
+  /** Clock in milliseconds; defaults to `performance.now`. */
+  now?: () => number;
+  /** Called with the analysis so far after each completed depth. */
+  onDepth?: (analysis: Analysis) => void;
+}
+
+/** When a forced win is found, `Analysis.score` is this, with the winner's sign. */
+export const WIN_SCORE = 100;
+
+const TIMEOUT = Symbol('timeout');
+
+interface SearchContext {
+  nodes: number;
+  deadline: number;
+  now: () => number;
+}
+
+interface Line {
+  score: number;
+  line: Move[];
+}
+
+/**
+ * Search a position by iterative deepening, one more turn at a time, and
+ * report the best line from the deepest search that finished. Scores are from
+ * Frost's side whoever is to move. The search stops early on finding a forced
+ * win, since a deeper search can't find a quicker one.
+ */
+export function analyse(state: GameState, options: AnalyseOptions = {}): Analysis {
+  const { maxDepth = 8, timeMs = Infinity, now = () => performance.now(), onDepth } = options;
+  if (!Number.isInteger(maxDepth) || maxDepth < 1) throw new RangeError('maxDepth must be a whole number ≥ 1');
+  const start = now();
+  const context: SearchContext = { nodes: 0, deadline: Infinity, now };
+
+  let previous: Line | null = null;
+  let best: Line = principalLine(state, 1, -Infinity, Infinity, context, []);
+  let depth = 1;
+  const report = (): Analysis => {
+    const win = winOf(state, best);
+    const score = previous && Math.abs(previous.score) < WIN / 2 ? (best.score + previous.score) / 2 : best.score;
+    return {
+      score: win ? (win.player === 'frost' ? WIN_SCORE : -WIN_SCORE) : score / 100,
+      win,
+      best: best.line[0] ?? null,
+      line: best.line,
+      depth,
+      nodes: context.nodes,
+    };
+  };
+  onDepth?.(report());
+  // Depth 1 always finishes; the clock only cuts deeper searches short.
+  context.deadline = start + timeMs;
+  while (depth < maxDepth && Math.abs(best.score) < WIN / 2 && state.phase.kind !== 'over') {
+    try {
+      const deeper = principalLine(state, depth + 1, -Infinity, Infinity, context, best.line);
+      previous = best;
+      best = deeper;
+      depth++;
+    } catch (error) {
+      if (error === TIMEOUT) break;
+      throw error;
+    }
+    onDepth?.(report());
+  }
+  return report();
+}
+
+/** Minimax with alpha-beta from Frost's side, returning the line it expects. `hint` is tried first. */
+function principalLine(state: GameState, depth: number, alpha: number, beta: number, context: SearchContext, hint: readonly Move[]): Line {
+  context.nodes++;
+  if ((context.nodes & 255) === 0 && context.now() > context.deadline) throw TIMEOUT;
+  const { phase } = state;
+  if (phase.kind === 'over') {
+    if (phase.winner === null) return { score: 0, line: [] };
+    // Prefer quick wins and slow losses.
+    return { score: phase.winner === 'frost' ? WIN + depth : -WIN - depth, line: [] };
+  }
+  if (depth <= 0) return { score: evaluate(state, 'frost'), line: [] };
+
+  const moves = legalMoves(state);
+  if (moves.length === 0) return { score: evaluate(state, 'frost'), line: [] };
+  const maximising = state.turn === 'frost';
+
+  // Try the expected line first, then the most promising-looking moves, so alpha-beta cuts more.
+  let children = moves.map((move) => ({ move, next: applyMove(state, move).state, guess: 0 }));
+  if (depth >= 2) {
+    for (const child of children) child.guess = evaluate(child.next, 'frost');
+    children.sort((a, b) => (maximising ? b.guess - a.guess : a.guess - b.guess));
+  }
+  const first = hint.length > 0 ? children.findIndex((c) => sameMove(c.move, hint[0])) : -1;
+  if (first > 0) children = [children[first], ...children.slice(0, first), ...children.slice(first + 1)];
+
+  let best: Line = { score: maximising ? -Infinity : Infinity, line: [] };
+  for (const [i, { move, next }] of children.entries()) {
+    const child = principalLine(next, depthAfter(state, next, depth), alpha, beta, context, i === 0 && first >= 0 ? hint.slice(1) : []);
+    if (maximising ? child.score > best.score : child.score < best.score) {
+      best = { score: child.score, line: [move, ...child.line] };
+    }
+    if (maximising) alpha = Math.max(alpha, child.score);
+    else beta = Math.min(beta, child.score);
+    if (beta <= alpha) break;
+  }
+  return best;
+}
+
+/** If the line ends in a forced win, who wins and in how many of their own turns (counting the current one). */
+function winOf(state: GameState, best: Line): Analysis['win'] {
+  if (state.phase.kind === 'over') return state.phase.winner ? { player: state.phase.winner, turns: 0 } : null;
+  if (Math.abs(best.score) < WIN / 2) return null;
+  const player: Player = best.score > 0 ? 'frost' : 'holly';
+  let turns = 0;
+  let current = state;
+  let previous: Player | null = null;
+  for (const move of best.line) {
+    if (current.turn === player && previous !== player) turns++;
+    previous = current.turn;
+    current = applyMove(current, move).state;
+  }
+  return { player, turns };
+}
+
+function sameMove(a: Move, b: Move): boolean {
+  switch (a.type) {
+    case 'hang':
+    case 'gather':
+      return b.type === a.type && b.at === a.at;
+    case 'place':
+      return b.type === 'place' && b.at === a.at && b.kind === a.kind;
+    case 'build':
+      return b.type === 'build' && b.line.length === a.line.length && b.line.every((sq, i) => sq === a.line[i]);
+  }
 }
 
 /** Heuristic score of a position from `me`'s point of view. Higher is better. */

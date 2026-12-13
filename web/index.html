@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yule Jostle</title>
+<meta name="claude:search" content="Yule Jostle is a festive two-player strategy board game you play in the browser. Place snowballs on a stepped snowy tree, jostle the neighbouring pieces, build snowmen and capture your opponent's bells, playing against a computer opponent or a friend on the same screen. An evaluation bar like the ones on chess sites shows who is ahead.">
+<meta name="color-scheme" content="dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Nunito:wght@400;600;700;800&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+  <header class="masthead">
+    <h1><svg class="title-star" viewBox="-50 -50 100 100" aria-hidden="true" focusable="false"><path d="M0 -40L9.4 -12.9L38 -12.4L15.2 4.9L23.5 32.4L0 16L-23.5 32.4L-15.2 4.9L-38 -12.4L-9.4 -12.9Z"/></svg>Yule Jostle</h1>
+    <p class="lede">Place snowballs on the tree. Each one jostles its neighbours a square away. Line up three of your pieces to build snowmen, then win with three snowmen in a row, all eight snowmen on the tree, or all three of your opponent's bells.</p>
+  </header>
+
+  <main class="layout">
+    <section class="play" aria-label="Game">
+      <p id="status" class="status" aria-live="polite"></p>
+
+      <div class="board-row">
+        <div id="evalbar"></div>
+        <div class="board-frame">
+          <svg id="board" tabindex="0" role="application" aria-roledescription="game board" aria-label="Yule Jostle board. Use the arrow keys to move between squares and Enter to play." aria-describedby="cursor-info"></svg>
+          <p id="cursor-info" class="sr-only" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <div id="actions" class="actions">
+        <div id="picker" class="picker" role="group" aria-label="Piece to place">
+          <button type="button" id="pick-snowball" class="pick" aria-pressed="true">
+            <span class="pick-icon" data-kind="snowball"></span>
+            <span class="pick-name">Snowball</span>
+            <span class="pick-count" id="count-snowball">8</span>
+          </button>
+          <button type="button" id="pick-snowman" class="pick" aria-pressed="false">
+            <span class="pick-icon" data-kind="snowman"></span>
+            <span class="pick-name">Snowman</span>
+            <span class="pick-count" id="count-snowman">0</span>
+          </button>
+          <p class="pick-hint">Press <kbd>T</kbd> to switch</p>
+        </div>
+        <div id="choices" class="choices" role="group" aria-label="End of turn choices" hidden></div>
+        <div id="thinking" class="thinking" hidden><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="thinking-text">Computer is thinking…</span></div>
+        <div id="resume-box" class="resume" hidden>
+          <button type="button" id="resume" class="btn">Let the computer move</button>
+        </div>
+        <div id="result" class="result" hidden>
+          <p id="result-text" class="result-text"></p>
+          <button type="button" id="again" class="btn btn-primary">New game</button>
+        </div>
+        <p id="preview" class="preview"></p>
+      </div>
+
+      <div class="controls">
+        <button type="button" id="undo" class="btn">Undo</button>
+        <button type="button" id="swap" class="btn">Switch sides</button>
+        <button type="button" id="best" class="btn btn-toggle" aria-pressed="false">Show best move</button>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="card" aria-labelledby="players-title">
+        <h2 id="players-title">Players</h2>
+        <div id="players" class="players"></div>
+      </section>
+
+      <section class="card" aria-labelledby="log-title">
+        <h2 id="log-title">Moves</h2>
+        <div class="log-wrap" id="log-wrap" tabindex="0" aria-label="Move list">
+          <ol id="log" class="log"></ol>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="setup-title">
+        <h2 id="setup-title">New game</h2>
+        <form id="setup" class="setup">
+          <fieldset class="seg">
+            <legend>Opponent</legend>
+            <label><input type="radio" id="mode-computer" name="mode" value="computer" checked><span>Computer</span></label>
+            <label><input type="radio" id="mode-two" name="mode" value="two"><span>Pass and play</span></label>
+          </fieldset>
+          <fieldset class="seg" id="fs-side">
+            <legend>You play</legend>
+            <label><input type="radio" id="side-frost" name="side" value="frost" checked><span>Frost</span></label>
+            <label><input type="radio" id="side-holly" name="side" value="holly"><span>Holly</span></label>
+          </fieldset>
+          <fieldset class="seg">
+            <legend>First move</legend>
+            <label><input type="radio" id="first-frost" name="first" value="frost" checked><span>Frost</span></label>
+            <label><input type="radio" id="first-holly" name="first" value="holly"><span>Holly</span></label>
+          </fieldset>
+          <fieldset class="seg" id="fs-level">
+            <legend>Computer level</legend>
+            <label><input type="radio" id="level-easy" name="level" value="easy"><span>Easy</span></label>
+            <label><input type="radio" id="level-medium" name="level" value="medium" checked><span>Medium</span></label>
+            <label><input type="radio" id="level-hard" name="level" value="hard"><span>Hard</span></label>
+          </fieldset>
+          <button type="submit" id="start" class="btn btn-primary">Start new game</button>
+        </form>
+      </section>
+
+      <section class="card how" aria-labelledby="how-title">
+        <h2 id="how-title">How to play</h2>
+        <ol class="how-list">
+          <li><strong>Hang a bell</strong> on the ring around the star whenever none of yours is on the tree.</li>
+          <li><strong>Place</strong> a snowball or snowman on any empty square. It pushes every neighbour one square straight away. Pushes don't chain, and a blocked piece stays put.</li>
+          <li>A snowball can't move a snowman. A bell can't be pushed up a level. Knock an opposing bell off the tree to capture it.</li>
+          <li><strong>Three of yours in a row</strong> come back to your supply as snowmen. With all eight pieces on the tree, you take one back.</li>
+        </ol>
+        <div class="levels" aria-label="Tree levels">
+          <span class="lvl"><i class="sw l1"></i>Level 1, the top</span>
+          <span class="lvl"><i class="sw l2"></i>Level 2, where bells hang</span>
+          <span class="lvl"><i class="sw l3"></i>Level 3</span>
+          <span class="lvl"><i class="sw l4"></i>Level 4, the foot</span>
+        </div>
+      </section>
+    </aside>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

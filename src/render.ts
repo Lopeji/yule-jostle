@@ -69,7 +69,7 @@ export function renderStatus(state: GameState): string {
 export function resultText(state: GameState): string {
   const { phase } = state;
   if (phase.kind !== 'over') return 'The game is still going';
-  const after = `after ${state.turnNumber} turns`;
+  const after = `after ${plural(state.turnNumber, 'turn', 'turns')}`;
   switch (phase.reason) {
     case 'parade':
       return `${NAMES[phase.winner]} wins with three snowmen in a row ${after}!`;
