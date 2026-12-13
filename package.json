@@ -1,0 +1,32 @@
+{
+  "name": "yule-jostle",
+  "version": "0.1.0",
+  "description": "A festive push-and-promote board game engine: jostle snowballs, roll them into snowmen, line up a snowman parade.",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "bin": {
+    "yule-jostle": "./src/cli.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "play": "node src/cli.ts",
+    "selfplay": "node scripts/selfplay.ts",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc",
+    "check": "npm run typecheck && npm test"
+  },
+  "keywords": [
+    "board-game",
+    "game-engine",
+    "abstract-strategy",
+    "christmas",
+    "minimax"
+  ],
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}
