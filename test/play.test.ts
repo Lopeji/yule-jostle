@@ -9,10 +9,14 @@ function agents(frost: string, holly: string, seed: number): Record<Player, Agen
   return { frost: agentFromSpec(frost, rng), holly: agentFromSpec(holly, rng) };
 }
 
+const config = { turnLimit: 300 };
+
 describe('whole games', () => {
-  test('random games keep every invariant and always finish within the turn limit', () => {
-    for (let seed = 1; seed <= 30; seed++) {
+  test('random games keep every invariant and always finish', () => {
+    const reasons = new Set<string>();
+    for (let seed = 1; seed <= 40; seed++) {
       const { state } = playMatch(agents('random', 'random', seed), {
+        config,
         onMove: (move, result, before) => {
           assert.ok(
             legalMoves(before).some((m) => formatMove(m, 7) === formatMove(move, 7)),
@@ -22,31 +26,23 @@ describe('whole games', () => {
         },
       });
       assert.equal(state.phase.kind, 'over');
-      assert.ok(state.turnNumber <= state.config.turnLimit);
+      if (state.phase.kind === 'over') reasons.add(state.phase.reason);
     }
-  });
-
-  test('small custom boards finish too', () => {
-    for (let seed = 1; seed <= 10; seed++) {
-      const { state } = playMatch(agents('random', 'greedy', seed), {
-        config: { size: 4, snowballs: 6, turnLimit: 60 },
-        onMove: (_move, result) => assertInvariants(result.state),
-      });
-      assert.equal(state.phase.kind, 'over');
-    }
+    // Random play should reach each way of winning at least once.
+    for (const reason of ['parade', 'family', 'jingle']) assert.ok(reasons.has(reason), `no game ended by ${reason}`);
   });
 
   test('the same seed replays the same game', () => {
-    const first = playMatch(agents('greedy', 'random', 42)).moves;
-    const second = playMatch(agents('greedy', 'random', 42)).moves;
+    const first = playMatch(agents('greedy', 'random', 42), { config }).moves;
+    const second = playMatch(agents('greedy', 'random', 42), { config }).moves;
     assert.deepEqual(first, second);
   });
 
   test('the greedy player beats a random one', () => {
     let greedyWins = 0;
     for (let seed = 1; seed <= 6; seed++) {
-      if (winnerOf(playMatch(agents('greedy', 'random', seed)).state) === 'frost') greedyWins++;
-      if (winnerOf(playMatch(agents('random', 'greedy', seed)).state) === 'holly') greedyWins++;
+      if (winnerOf(playMatch(agents('greedy', 'random', seed), { config }).state) === 'frost') greedyWins++;
+      if (winnerOf(playMatch(agents('random', 'greedy', seed), { config }).state) === 'holly') greedyWins++;
     }
     assert.ok(greedyWins >= 10, `greedy won only ${greedyWins} of 12`);
   });

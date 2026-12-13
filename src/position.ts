@@ -1,99 +1,114 @@
-import { isPiece, squareName, toIndex } from './board.ts';
+import { geometryFor, isPiece, toIndex } from './board.ts';
 import { makeConfig } from './config.ts';
-import { PLAYERS } from './engine.ts';
-import type { Cell, Config, GameState, Player, Supply } from './types.ts';
+import { PLAYERS, opponent, startOfTurn } from './engine.ts';
+import type { Cell, Config, GameState, Player, PlayerState, Supply } from './types.ts';
 
-const GLYPHS: Readonly<Record<string, Cell>> = Object.freeze({
-  '.': null,
-  '^': 'tree',
+const PIECES: Readonly<Record<string, Cell>> = Object.freeze({
   o: Object.freeze({ owner: 'frost', kind: 'snowball' }),
   O: Object.freeze({ owner: 'frost', kind: 'snowman' }),
+  f: Object.freeze({ owner: 'frost', kind: 'bell' }),
   x: Object.freeze({ owner: 'holly', kind: 'snowball' }),
   X: Object.freeze({ owner: 'holly', kind: 'snowman' }),
+  h: Object.freeze({ owner: 'holly', kind: 'bell' }),
 });
 
+/** `o`/`O`/`f`: Frost's snowball, snowman and bell. `x`/`X`/`h`: Holly's. */
 export function cellGlyph(cell: Cell): string {
   if (cell === null) return '.';
-  if (cell === 'tree') return '^';
-  const glyph = cell.owner === 'frost' ? 'o' : 'x';
-  return cell.kind === 'snowman' ? glyph.toUpperCase() : glyph;
+  const glyphs = cell.owner === 'frost' ? 'oOf' : 'xXh';
+  return glyphs[cell.kind === 'snowball' ? 0 : cell.kind === 'snowman' ? 1 : 2];
 }
 
-/** The board as diagram rows, top rank first: the format fromDiagram reads. */
+/**
+ * The board as diagram rows, top rank first: `-` off the tree, `.` an empty
+ * tree square, otherwise a piece glyph (see cellGlyph). fromDiagram reads it back.
+ */
 export function toDiagram(state: GameState): string[] {
-  const { size } = state.config;
+  const { size, levels } = geometryFor(state.config);
   const rows: string[] = [];
   for (let row = size - 1; row >= 0; row--) {
     const glyphs: string[] = [];
-    for (let col = 0; col < size; col++) glyphs.push(cellGlyph(state.board[toIndex(row, col, size)]));
+    for (let col = 0; col < size; col++) {
+      const i = toIndex(row, col, size);
+      glyphs.push(levels[i] === 0 ? '-' : cellGlyph(state.board[i]));
+    }
     rows.push(glyphs.join(' '));
   }
   return rows;
 }
 
 export interface DiagramOptions {
-  /** Settings other than size and trees, which come from the diagram. */
-  config?: Partial<Omit<Config, 'size' | 'trees'>>;
+  config?: Partial<Config>;
   turn?: Player;
   turnNumber?: number;
-  /** Snowmen built so far. Defaults to the number of that player's snowmen on the board. */
-  built?: Partial<Record<Player, number>>;
-  /** Defaults to whatever keeps the piece counts consistent with the config. */
+  /** Defaults to whatever keeps each player's pieces in play at config.pieces, all snowballs. */
   supply?: Partial<Record<Player, Partial<Supply>>>;
+  /** Opposing bells each player has captured. Default 0. */
+  captured?: Partial<Record<Player, number>>;
 }
 
 /**
- * Build a position from a diagram, top rank first, squares separated by spaces:
- * `.` empty, `^` tree, `o`/`O` Frost snowball/snowman, `x`/`X` Holly snowball/snowman.
+ * Build a position from a diagram in the toDiagram format (an empty square may
+ * also be written as its level digit). The diagram must match the layout. The
+ * position starts at the beginning of `turn`'s turn, so that player hangs a
+ * bell first if none of theirs is on the tree.
  */
 export function fromDiagram(diagram: string | readonly string[], options: DiagramOptions = {}): GameState {
+  const config = makeConfig(options.config);
+  const { size, levels } = geometryFor(config);
   const rows = (typeof diagram === 'string' ? diagram.split('\n') : [...diagram])
     .map((row) => row.trim())
     .filter((row) => row.length > 0);
-  const size = rows.length;
-  const board = new Array<Cell>(size * size).fill(null);
-  const trees: string[] = [];
+  if (rows.length !== size) throw new RangeError(`The diagram has ${rows.length} rows; the layout has ${size}`);
 
+  const board = new Array<Cell>(size * size).fill(null);
   rows.forEach((text, r) => {
     const glyphs = text.split(/\s+/);
     if (glyphs.length !== size) {
       throw new RangeError(`Diagram row ${r + 1} has ${glyphs.length} squares; expected ${size}`);
     }
-    const row = size - 1 - r;
     glyphs.forEach((glyph, col) => {
-      if (!Object.hasOwn(GLYPHS, glyph)) throw new RangeError(`Unknown diagram glyph "${glyph}"`);
-      const i = toIndex(row, col, size);
-      board[i] = GLYPHS[glyph];
-      if (glyph === '^') trees.push(squareName(i, size));
+      const i = toIndex(size - 1 - r, col, size);
+      const offTree = levels[i] === 0;
+      if (glyph === '-' || offTree) {
+        if (glyph !== '-' || !offTree) {
+          throw new RangeError(`Diagram row ${r + 1}, square ${col + 1}: "-" must mark exactly the squares off the tree`);
+        }
+        return;
+      }
+      if (glyph === '.' || /^[1-9]$/.test(glyph)) return;
+      if (!Object.hasOwn(PIECES, glyph)) throw new RangeError(`Unknown diagram glyph "${glyph}"`);
+      board[i] = PIECES[glyph];
     });
   });
 
-  const config = makeConfig({ ...options.config, size, trees });
-  const supply = {} as Record<Player, Supply>;
-  const built = {} as Record<Player, number>;
+  const players = {} as Record<Player, PlayerState>;
   for (const player of PLAYERS) {
-    let snowballs = 0;
-    let snowmen = 0;
+    let onTree = 0;
+    let bellsOnTree = 0;
     for (const cell of board) {
       if (!isPiece(cell) || cell.owner !== player) continue;
-      if (cell.kind === 'snowball') snowballs++;
-      else snowmen++;
+      if (cell.kind === 'bell') bellsOnTree++;
+      else onTree++;
     }
-    built[player] = options.built?.[player] ?? snowmen;
-    supply[player] = {
-      snowball: options.supply?.[player]?.snowball
-        ?? Math.max(0, config.snowballs - snowballs - config.lineLength * built[player]),
-      snowman: options.supply?.[player]?.snowman ?? Math.max(0, built[player] - snowmen),
+    if (bellsOnTree > 1) throw new RangeError(`${player} has more than one bell on the tree`);
+    const lost = options.captured?.[opponent(player)] ?? 0;
+    players[player] = {
+      supply: {
+        snowball: options.supply?.[player]?.snowball ?? Math.max(0, config.pieces - onTree),
+        snowman: options.supply?.[player]?.snowman ?? 0,
+      },
+      bells: Math.max(0, config.bells - bellsOnTree - lost),
+      captured: options.captured?.[player] ?? 0,
     };
   }
 
-  return {
+  return startOfTurn({
     config,
     board,
-    supply,
-    built,
+    players,
     turn: options.turn ?? 'frost',
     turnNumber: options.turnNumber ?? 0,
     phase: { kind: 'place' },
-  };
+  });
 }

@@ -11,10 +11,12 @@ import {
   createGame,
   describeEvent,
   formatMove,
+  geometryFor,
   legalMoves,
   mulberry32,
   parseMove,
   renderBoard,
+  renderLevels,
   renderStatus,
   resultText,
 } from './index.ts';
@@ -23,29 +25,34 @@ import type { Agent, GameState, Move, Player } from './index.ts';
 const USAGE = `Yule Jostle: a festive push-and-promote board game
 
 Usage: node src/cli.ts [options]
-  --frost <who>   human | random | greedy | minimax[:depth]   (default: human)
-  --holly <who>   same choices                                 (default: minimax)
-  --seed <n>      seed for the computer players (default: random)
-  --size <n>      board size (default: 7)
-  --quiet         print only the result (computer-only games)
-  -h, --help      show this help`;
+  --frost <who>        human | random | greedy | minimax[:depth]   (default: human)
+  --holly <who>        same choices                                 (default: minimax)
+  --first <player>     frost | holly                                (default: frost)
+  --seed <n>           seed for the computer players (default: random)
+  --turn-limit <n>     draw after n turns (default: none, or 300 for computer-only games)
+  --quiet              print only the result (computer-only games)
+  -h, --help           show this help`;
 
-const MOVE_HELP = `Moves:  c3  place a snowball      c3+  place a snowman
-        build a1-c1  choose a row to roll up   gather c3  take a piece back
-Other:  board, moves, rules, help, quit`;
+const MOVE_HELP = `Moves:  c3  place a snowball        c3+  place a snowman
+        bell c4  hang your bell       build a1-c1  choose a row   gather c3  take a piece back
+Other:  board, levels, moves, rules, help, quit`;
 
-const RULES = `Place a piece; it jostles every neighbour one square away (unless blocked).
-Snowballs can't push snowmen. Pieces pushed off the edge go back to their owner.
-Three of your snowballs in a row roll up into a snowman (3 snowballs -> 1 snowman).
-Win with three snowmen in a row, or by building your 4th snowman. See RULES.md.`;
+const RULES = `Hang your bell first if none of yours is on the tree. Then place a snowball or snowman:
+it jostles every neighbour one square away (snowballs can't move snowmen; blocked pushes
+stay put; pushes never chain). Pieces knocked off the tree go back to their owner; knock
+off an opposing bell and you capture it. A snowman pushed onto a bell scoops it up.
+Three of your pieces in a row go back to your supply as snowmen. With all 8 pieces on the
+tree, take one back the same way. Win with 3 snowmen in a row, 8 snowmen on the tree, or
+by capturing all 3 opposing bells. See RULES.md.`;
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       frost: { type: 'string', default: 'human' },
       holly: { type: 'string', default: 'minimax' },
+      first: { type: 'string', default: 'frost' },
       seed: { type: 'string' },
-      size: { type: 'string' },
+      'turn-limit': { type: 'string' },
       quiet: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
@@ -56,36 +63,39 @@ async function main(): Promise<void> {
   }
 
   const seed = values.seed === undefined ? Math.floor(Math.random() * 2 ** 32) : Number(values.seed);
-  if (!Number.isFinite(seed)) throw new RangeError(`--seed must be a number`);
+  if (!Number.isFinite(seed)) throw new RangeError('--seed must be a number');
+  const first = values.first;
+  if (first !== 'frost' && first !== 'holly') throw new RangeError('--first must be frost or holly');
   const rng = mulberry32(seed);
   const specs: Record<Player, string> = { frost: values.frost, holly: values.holly };
   const agents: Partial<Record<Player, Agent>> = {};
   for (const player of PLAYERS) {
     if (specs[player] !== 'human') agents[player] = agentFromSpec(specs[player], rng);
   }
-
-  let state = createGame(values.size === undefined ? {} : { size: Number(values.size) });
-  const size = state.config.size;
   const hasHuman = PLAYERS.some((p) => specs[p] === 'human');
+  const turnLimit = values['turn-limit'] === undefined ? (hasHuman ? 0 : 300) : Number(values['turn-limit']);
+
+  let state = createGame({ turnLimit }, first);
+  const size = geometryFor(state.config).size;
   const quiet = values.quiet && !hasHuman;
   const rl = hasHuman ? createInterface({ input: stdin, output: stdout, terminal: stdin.isTTY }) : null;
   const ask = rl ? lineReader(rl) : null;
 
   if (!quiet) {
     console.log(`Yule Jostle: Frost (${specs.frost}) vs Holly (${specs.holly}), seed ${seed}`);
-    if (hasHuman) console.log(MOVE_HELP);
+    if (hasHuman) console.log(`${MOVE_HELP}\n\nThe tree's levels (1 is the top; bells hang on 2):\n${renderLevels(state)}`);
     console.log(`\n${renderBoard(state)}\n${renderStatus(state)}`);
   }
 
   try {
     while (state.phase.kind !== 'over') {
       const agent = agents[state.turn];
+      const mover = state.turn === 'frost' ? 'Frost' : 'Holly';
       const move = agent ? agent(state) : await askHuman(ask!, state);
       if (move === null) {
         console.log('Bye!');
         return;
       }
-      const mover = state.turn === 'frost' ? 'Frost' : 'Holly';
       const { state: next, events } = applyMove(state, move);
       state = next;
       if (quiet) continue;
@@ -115,7 +125,7 @@ function lineReader(rl: Interface): (prompt: string) => Promise<string | null> {
 }
 
 async function askHuman(ask: (prompt: string) => Promise<string | null>, state: GameState): Promise<Move | null> {
-  const size = state.config.size;
+  const size = geometryFor(state.config).size;
   const options = () => legalMoves(state).map((m) => formatMove(m, size)).join(', ');
   if (state.phase.kind !== 'place') console.log(`Options: ${options()}`);
 
@@ -137,6 +147,9 @@ async function askHuman(ask: (prompt: string) => Promise<string | null>, state: 
         continue;
       case 'board':
         console.log(`${renderBoard(state)}\n${renderStatus(state)}`);
+        continue;
+      case 'levels':
+        console.log(renderLevels(state));
         continue;
       case 'moves':
         console.log(options());

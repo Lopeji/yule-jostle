@@ -1,5 +1,5 @@
 // Play many computer-vs-computer games and report the results.
-// Usage: node scripts/selfplay.ts [--games 20] [--frost greedy] [--holly random] [--seed 1] [--size 7]
+// Usage: node scripts/selfplay.ts [--games 20] [--frost greedy] [--holly random] [--seed 1] [--turn-limit 300]
 import { parseArgs } from 'node:util';
 import { agentFromSpec, mulberry32, playMatch } from '../src/index.ts';
 
@@ -9,13 +9,13 @@ const { values } = parseArgs({
     frost: { type: 'string', default: 'greedy' },
     holly: { type: 'string', default: 'random' },
     seed: { type: 'string', default: '1' },
-    size: { type: 'string' },
+    'turn-limit': { type: 'string', default: '300' },
   },
 });
 
 const games = Number(values.games);
 const firstSeed = Number(values.seed);
-const config = values.size === undefined ? {} : { size: Number(values.size) };
+const config = { turnLimit: Number(values['turn-limit']) };
 const tally = new Map<string, number>();
 let totalTurns = 0;
 const started = performance.now();

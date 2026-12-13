@@ -1,111 +1,59 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import {
-  IllegalMoveError,
-  applyMove,
-  createGame,
-  fromDiagram,
-  legalMoves,
-  makeConfig,
-  toDiagram,
-} from '../src/index.ts';
+import { IllegalMoveError, applyMove, createGame, makeConfig } from '../src/index.ts';
 import { assertInvariants, place, play } from './helpers.ts';
 
-describe('gathering', () => {
-  test('with an empty supply at the end of the turn, the mover takes a piece back', () => {
-    const before = fromDiagram(
-      [
-        'o . . . . . o',
-        '. . . . . . .',
-        '. . . . . . .',
-        '. . . ^ . . .',
-        '. . . . . . .',
-        '. . . . . . .',
-        '. . . . . . .',
-      ],
-      { supply: { frost: { snowball: 1 } } },
-    );
-    const afterPlace = place(before, 'd1').state;
-    assert.equal(afterPlace.phase.kind, 'gather');
-    assert.equal(afterPlace.turn, 'frost');
-    assert.equal(legalMoves(afterPlace).length, 3);
-    assert.throws(() => play(afterPlace, 'gather g1'), IllegalMoveError);
-
-    const { state } = play(afterPlace, 'gather a7');
-    assert.equal(toDiagram(state)[0], '. . . . . . o');
-    assert.deepEqual(state.supply.frost, { snowball: 1, snowman: 0 });
-    assert.equal(state.turn, 'holly');
+describe('turn limit', () => {
+  test('there is no turn limit unless you set one', () => {
+    assert.equal(createGame().config.turnLimit, 0);
   });
 
-  test('a lone piece is gathered automatically', () => {
-    const before = fromDiagram(
-      [
-        '. . . . . . .',
-        '. . . . . . .',
-        '. . . . . . .',
-        '. . . ^ . . .',
-        '. . . . . . .',
-        '. . . . . . .',
-        '. . . . . . .',
-      ],
-      { supply: { frost: { snowball: 1 } }, config: { snowballs: 3 } },
-    );
-    const { state, events } = place(before, 'g1');
-    assert.ok(events.some((e) => e.type === 'gathered'));
-    assert.equal(toDiagram(state)[6], '. . . . . . .');
-    assert.deepEqual(state.supply.frost, { snowball: 1, snowman: 0 });
-    assert.equal(state.turn, 'holly');
-  });
-});
-
-describe('draws', () => {
-  test('a player with no empty square is snowed in', () => {
-    const before = fromDiagram(['x o x', 'o x o', '. x o']);
-    const { state } = place(before, 'a1');
-    assert.deepEqual(toDiagram(state), ['x o x', 'o x o', 'o x o']);
-    assert.deepEqual(state.phase, { kind: 'over', winner: null, reason: 'snowedIn' });
-  });
-
-  test('the game is drawn at the turn limit', () => {
+  test('with a limit, the game is drawn when it is reached', () => {
     let state = createGame({ turnLimit: 2 });
-    state = place(state, 'a1').state;
-    assert.equal(state.phase.kind, 'place');
-    state = place(state, 'g7').state;
+    state = place(play(state, 'bell c4').state, 'a4').state;
+    assert.equal(state.phase.kind, 'hang');
+    state = place(play(state, 'bell e4').state, 'g4').state;
     assert.deepEqual(state.phase, { kind: 'over', winner: null, reason: 'turnLimit' });
   });
 });
 
 describe('illegal moves', () => {
   const start = createGame();
+  const placing = play(start, 'bell c4').state;
   const cases: [string, () => unknown][] = [
-    ['placing on the tree', () => place(start, 'd4')],
-    ['placing on an occupied square', () => place(place(start, 'a1').state, 'a1')],
-    ['placing a snowman you have not built', () => place(start, 'a1', 'snowman')],
-    ['a build move while placing', () => play(start, 'build a1-c1')],
-    ['a gather move while placing', () => play(start, 'gather a1')],
-    ['a square off the board', () => applyMove(start, { type: 'place', kind: 'snowball', at: 49 })],
-    ['a fractional square', () => applyMove(start, { type: 'place', kind: 'snowball', at: 1.5 })],
+    ['placing before hanging a bell', () => place(start, 'a4')],
+    ['placing off the tree', () => place(placing, 'a1')],
+    ['placing on an occupied square', () => place(placing, 'c4')],
+    ['placing a snowman you have not got', () => place(placing, 'a4', 'snowman')],
+    ['hanging a second bell', () => play(placing, 'bell e4')],
+    ['a build move while placing', () => play(placing, 'build a3-c3')],
+    ['a gather move while placing', () => play(placing, 'gather c4')],
+    ['a square off the board', () => applyMove(placing, { type: 'place', kind: 'snowball', at: 49 })],
+    ['a fractional square', () => applyMove(placing, { type: 'place', kind: 'snowball', at: 1.5 })],
   ];
   for (const [name, attempt] of cases) {
     test(`rejects ${name}`, () => assert.throws(attempt, IllegalMoveError));
   }
-  test('the start position is consistent', () => assertInvariants(start));
+  test('the start position is consistent', () => {
+    assertInvariants(start);
+    assertInvariants(placing);
+  });
 });
 
 describe('config', () => {
-  test('odd boards get a centre tree by default, even boards none', () => {
-    assert.deepEqual(makeConfig({ size: 9 }).trees, ['e5']);
-    assert.deepEqual(makeConfig({ size: 8 }).trees, []);
-    assert.deepEqual(makeConfig({ size: 7, trees: ['a1', 'g7'] }).trees, ['a1', 'g7']);
+  test('playing without bells skips hanging and the bell win', () => {
+    const state = createGame({ bells: 0 });
+    assert.equal(state.phase.kind, 'place');
   });
 
   test('rejects impossible settings', () => {
-    assert.throws(() => makeConfig({ size: 2 }), RangeError);
-    assert.throws(() => makeConfig({ size: 27 }), RangeError);
-    assert.throws(() => makeConfig({ size: 5, lineLength: 6 }), RangeError);
-    assert.throws(() => makeConfig({ snowballs: 2 }), RangeError);
-    assert.throws(() => makeConfig({ trees: ['d4', 'd4'] }), RangeError);
-    assert.throws(() => makeConfig({ trees: ['h1'] }), RangeError);
+    assert.throws(() => makeConfig({ layout: ['1 1', '1 1'] }), RangeError);
+    assert.throws(() => makeConfig({ layout: ['1 1 1', '1 1', '1 1 1'] }), RangeError);
+    assert.throws(() => makeConfig({ layout: ['1 1 1', '1 x 1', '1 1 1'] }), RangeError);
+    assert.throws(() => makeConfig({ pieces: 2 }), RangeError);
+    assert.throws(() => makeConfig({ bellLevel: 5 }), RangeError);
+    assert.throws(() => makeConfig({ lineLength: 8 }), RangeError);
     assert.throws(() => makeConfig({ turnLimit: -1 }), RangeError);
+    assert.throws(() => makeConfig({ pieces: 30 }), RangeError);
   });
 });

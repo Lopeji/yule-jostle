@@ -1,4 +1,4 @@
-import { colOf, lineWindows, rowOf } from './board.ts';
+import { geometryFor, lineWindows } from './board.ts';
 import { applyMove, legalMoves, opponent } from './engine.ts';
 import { mulberry32, pick, shuffle } from './rng.ts';
 import type { Rng } from './rng.ts';
@@ -41,9 +41,9 @@ export function searchAgent({ depth, rng = mulberry32(0) }: SearchOptions): Agen
   };
 }
 
-/** A build or gather choice continues the same turn, so it doesn't count against the depth. */
+/** Hanging a bell or choosing a row continues the same turn, so it doesn't count against the depth. */
 function depthAfter(before: GameState, after: GameState, depth: number): number {
-  const sameTurn = after.turn === before.turn && (after.phase.kind === 'build' || after.phase.kind === 'gather');
+  const sameTurn = after.turn === before.turn && after.phase.kind !== 'over';
   return sameTurn ? depth : depth - 1;
 }
 
@@ -79,11 +79,16 @@ export function evaluate(state: GameState, me: Player): number {
   if (phase.kind === 'over') return phase.winner === null ? 0 : phase.winner === me ? WIN : -WIN;
 
   const { board, config } = state;
-  const { size, lineLength } = config;
+  const { lineLength, bellLevel } = config;
+  const geometry = geometryFor(config);
   const opp = opponent(me);
-  let score = 80 * (state.built[me] - state.built[opp]);
+  const mine = state.players[me];
+  const theirs = state.players[opp];
+  let score = 0;
+  if (config.bells > 0) score += 150 * (mine.captured - theirs.captured);
+  score += 40 * (mine.supply.snowman - theirs.supply.snowman);
 
-  for (const run of lineWindows(size, lineLength)) {
+  for (const run of lineWindows(geometry, lineLength)) {
     let myBalls = 0;
     let myMen = 0;
     let oppBalls = 0;
@@ -92,7 +97,7 @@ export function evaluate(state: GameState, me: Player): number {
     for (const i of run) {
       const cell = board[i];
       if (cell === null) continue;
-      if (cell === 'tree') {
+      if (cell.kind === 'bell') {
         blocked = true;
         break;
       }
@@ -107,12 +112,14 @@ export function evaluate(state: GameState, me: Player): number {
     if (myBalls + myMen === 0) score -= rowValue(oppBalls, oppMen, lineLength);
   }
 
-  // Pieces near the middle are harder to push off the board.
-  const mid = (size - 1) / 2;
+  // Pieces higher up the tree are harder to knock off. Bells that have slipped
+  // below their level are closer to being captured.
   board.forEach((cell, i) => {
-    if (cell === null || cell === 'tree') return;
-    const distance = Math.max(Math.abs(rowOf(i, size) - mid), Math.abs(colOf(i, size) - mid));
-    const value = (cell.kind === 'snowman' ? 4 : 1) + (mid - distance) * 0.5;
+    if (cell === null) return;
+    const height = geometry.maxLevel - geometry.levels[i];
+    let value: number;
+    if (cell.kind === 'bell') value = -10 * (geometry.levels[i] - bellLevel);
+    else value = (cell.kind === 'snowman' ? 40 : 1) + height * 0.5;
     score += cell.owner === me ? value : -value;
   });
   return score;
@@ -120,7 +127,7 @@ export function evaluate(state: GameState, me: Player): number {
 
 function rowValue(balls: number, men: number, length: number): number {
   if (men === length) return 500; // a parade waiting for its owner's turn to end
-  if (balls === length) return 40; // a build waiting for its owner's turn to end
+  if (balls + men === length) return 40 * balls; // a build waiting for its owner's turn to end
   if (men === length - 1 && balls === 0) return 45; // one snowman short of a parade
   if (balls === length - 1 && men === 0) return 12; // one snowball short of a build
   return balls + 2 * men;

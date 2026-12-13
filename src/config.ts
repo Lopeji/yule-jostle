@@ -1,33 +1,39 @@
-import { MAX_SIZE, parseSquare, squareName, toIndex } from './board.ts';
+import { geometryOf } from './board.ts';
 import type { Config } from './types.ts';
 
+/**
+ * The standard tree: a 7×7 grid with stepped corners (37 squares), built up in
+ * levels around the centre. Level 1 is the single top square, level 2 the 8
+ * squares around it, level 3 the 16 squares around those, and level 4 the 12
+ * squares at the foot of the tree.
+ */
+export const DEFAULT_LAYOUT: readonly string[] = Object.freeze([
+  '- - 4 4 4 - -',
+  '- 3 3 3 3 3 -',
+  '4 3 2 2 2 3 4',
+  '4 3 2 1 2 3 4',
+  '4 3 2 2 2 3 4',
+  '- 3 3 3 3 3 -',
+  '- - 4 4 4 - -',
+]);
+
 export const DEFAULT_CONFIG: Readonly<Config> = Object.freeze({
-  size: 7,
-  trees: Object.freeze(['d4']),
-  snowballs: 12,
+  layout: DEFAULT_LAYOUT,
+  pieces: 8,
+  bells: 3,
+  bellLevel: 2,
   lineLength: 3,
-  snowmenToWin: 4,
-  turnLimit: 200,
+  turnLimit: 0,
 });
 
-/** The centre square of an odd-sized board. */
-export function centreSquare(size: number): string {
-  const mid = Math.floor(size / 2);
-  return squareName(toIndex(mid, mid, size), size);
-}
-
-/**
- * Fill in defaults and validate. If `trees` is not given, odd-sized boards get
- * one tree in the centre and even-sized boards get none.
- */
+/** Fill in defaults and validate. */
 export function makeConfig(overrides: Partial<Config> = {}): Config {
-  const size = overrides.size ?? DEFAULT_CONFIG.size;
   const config: Config = {
-    size,
-    trees: [...(overrides.trees ?? (size % 2 === 1 ? [centreSquare(size)] : []))],
-    snowballs: overrides.snowballs ?? DEFAULT_CONFIG.snowballs,
+    layout: [...(overrides.layout ?? DEFAULT_CONFIG.layout)],
+    pieces: overrides.pieces ?? DEFAULT_CONFIG.pieces,
+    bells: overrides.bells ?? DEFAULT_CONFIG.bells,
+    bellLevel: overrides.bellLevel ?? DEFAULT_CONFIG.bellLevel,
     lineLength: overrides.lineLength ?? DEFAULT_CONFIG.lineLength,
-    snowmenToWin: overrides.snowmenToWin ?? DEFAULT_CONFIG.snowmenToWin,
     turnLimit: overrides.turnLimit ?? DEFAULT_CONFIG.turnLimit,
   };
   validateConfig(config);
@@ -35,20 +41,15 @@ export function makeConfig(overrides: Partial<Config> = {}): Config {
 }
 
 export function validateConfig(config: Config): void {
-  const { size, trees, snowballs, lineLength, snowmenToWin, turnLimit } = config;
+  const { pieces, bells, bellLevel, lineLength, turnLimit } = config;
+  const geometry = geometryOf(config.layout);
   const isInt = Number.isInteger;
-  check(isInt(size) && size >= 3 && size <= MAX_SIZE, `size must be a whole number from 3 to ${MAX_SIZE}`);
-  check(isInt(lineLength) && lineLength >= 2 && lineLength <= size, 'lineLength must be a whole number from 2 to size');
-  check(isInt(snowballs) && snowballs >= lineLength, 'snowballs must be a whole number of at least lineLength');
-  check(isInt(snowmenToWin) && snowmenToWin >= 0, 'snowmenToWin must be a whole number, 0 or more');
+  check(isInt(lineLength) && lineLength >= 2 && lineLength <= geometry.size, 'lineLength must be a whole number from 2 to the board size');
+  check(isInt(pieces) && pieces >= lineLength, 'pieces must be a whole number of at least lineLength');
+  check(isInt(bells) && bells >= 0, 'bells must be a whole number, 0 or more');
+  check(isInt(bellLevel) && bellLevel >= 1 && bellLevel <= geometry.maxLevel, 'bellLevel must be one of the layout\'s levels');
   check(isInt(turnLimit) && turnLimit >= 0, 'turnLimit must be a whole number, 0 or more');
-  const seen = new Set<number>();
-  for (const tree of trees) {
-    const index = parseSquare(tree, size);
-    check(!seen.has(index), `tree ${tree} is listed twice`);
-    seen.add(index);
-  }
-  check(seen.size < size * size, 'trees cannot cover the whole board');
+  check(geometry.squares.length > 2 * (pieces + Math.min(bells, 1)), 'the tree is too small for that many pieces');
 }
 
 function check(condition: boolean, message: string): asserts condition {

@@ -1,6 +1,6 @@
 {
   "name": "yule-jostle",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A festive push-and-promote board game engine: jostle snowballs, roll them into snowmen, line up a snowman parade.",
   "private": true,
   "type": "module",

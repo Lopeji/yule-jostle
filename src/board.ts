@@ -1,4 +1,4 @@
-import type { Cell, Kind, Piece, Player } from './types.ts';
+import type { Cell, Config, Kind, Piece, Player } from './types.ts';
 
 /** The eight neighbouring directions as [dRow, dCol]. */
 export const DIRECTIONS: readonly (readonly [number, number])[] = [
@@ -48,27 +48,81 @@ export function parseSquare(name: string, size: number): number {
 }
 
 export function isPiece(cell: Cell | undefined): cell is Piece {
-  return cell !== null && cell !== undefined && cell !== 'tree';
+  return cell !== null && cell !== undefined;
+}
+
+/** Is this piece one of `player`'s snowballs or snowmen (the pieces that count in rows)? */
+export function isRowPiece(cell: Cell | undefined, player: Player): cell is Piece {
+  return isPiece(cell) && cell.owner === player && cell.kind !== 'bell';
+}
+
+export interface Geometry {
+  readonly size: number;
+  /** Level of every square: 1 is the top of the tree, 0 means not part of the tree. */
+  readonly levels: readonly number[];
+  readonly maxLevel: number;
+  /** The squares on the tree, ascending. */
+  readonly squares: readonly number[];
+}
+
+const geometryCache = new Map<string, Geometry>();
+
+/** Read a layout (see Config.layout). Throws RangeError if it is malformed. */
+export function geometryOf(layout: readonly string[]): Geometry {
+  const key = layout.join('/');
+  const cached = geometryCache.get(key);
+  if (cached) return cached;
+
+  const rows = layout.map((row) => row.trim()).filter((row) => row.length > 0).map((row) => row.split(/\s+/));
+  const size = rows.length;
+  if (size < 3 || size > MAX_SIZE) throw new RangeError(`A layout needs 3 to ${MAX_SIZE} rows`);
+  const levels = new Array<number>(size * size).fill(0);
+  rows.forEach((tokens, r) => {
+    if (tokens.length !== size) {
+      throw new RangeError(`Layout row ${r + 1} has ${tokens.length} squares; expected ${size}`);
+    }
+    tokens.forEach((token, col) => {
+      if (token === '-') return;
+      if (!/^[1-9]$/.test(token)) throw new RangeError(`Layout squares must be "-" or 1–9, not "${token}"`);
+      levels[toIndex(size - 1 - r, col, size)] = Number(token);
+    });
+  });
+  const squares = levels.flatMap((level, i) => (level > 0 ? [i] : []));
+  if (squares.length === 0) throw new RangeError('The layout has no tree squares');
+  const geometry: Geometry = { size, levels, maxLevel: Math.max(...levels), squares };
+  geometryCache.set(key, geometry);
+  return geometry;
+}
+
+export function geometryFor(config: Pick<Config, 'layout'>): Geometry {
+  return geometryOf(config.layout);
+}
+
+/** Is (row, col) a square of the tree? Off-grid and `-` squares are not. */
+export function onTree(geometry: Geometry, row: number, col: number): boolean {
+  return inBounds(row, col, geometry.size) && geometry.levels[toIndex(row, col, geometry.size)] > 0;
 }
 
 const windowCache = new Map<string, readonly (readonly number[])[]>();
 
 /**
- * Every run of `length` consecutive squares in a straight line
- * (horizontal, vertical or diagonal). Each run lists its squares in ascending order.
+ * Every run of `length` consecutive tree squares in a straight line
+ * (horizontal, vertical or diagonal), each listed in ascending order.
  */
-export function lineWindows(size: number, length: number): readonly (readonly number[])[] {
-  const key = `${size}:${length}`;
+export function lineWindows(geometry: Geometry, length: number): readonly (readonly number[])[] {
+  const key = `${geometry.levels.join('')}:${geometry.size}:${length}`;
   let windows = windowCache.get(key);
   if (!windows) {
+    const { size } = geometry;
     const list: number[][] = [];
     for (let row = 0; row < size; row++) {
       for (let col = 0; col < size; col++) {
         for (const [dr, dc] of LINE_DIRECTIONS) {
-          if (!inBounds(row + dr * (length - 1), col + dc * (length - 1), size)) continue;
           const run: number[] = [];
-          for (let k = 0; k < length; k++) run.push(toIndex(row + dr * k, col + dc * k, size));
-          list.push(run);
+          for (let k = 0; k < length && onTree(geometry, row + dr * k, col + dc * k); k++) {
+            run.push(toIndex(row + dr * k, col + dc * k, size));
+          }
+          if (run.length === length) list.push(run);
         }
       }
     }
@@ -78,22 +132,18 @@ export function lineWindows(size: number, length: number): readonly (readonly nu
   return windows;
 }
 
-/** Runs of `length` squares that all hold `player`'s pieces of `kind`. */
+/** Runs of `length` squares that all hold `player`'s snowballs or snowmen and satisfy `test`. */
 export function findRows(
   board: readonly Cell[],
-  size: number,
+  geometry: Geometry,
   length: number,
   player: Player,
-  kind: Kind,
+  test: (kinds: readonly Kind[]) => boolean,
 ): number[][] {
   const rows: number[][] = [];
-  for (const run of lineWindows(size, length)) {
-    if (run.every((i) => {
-      const cell = board[i];
-      return isPiece(cell) && cell.owner === player && cell.kind === kind;
-    })) {
-      rows.push([...run]);
-    }
+  for (const run of lineWindows(geometry, length)) {
+    if (!run.every((i) => isRowPiece(board[i], player))) continue;
+    if (test(run.map((i) => (board[i] as Piece).kind))) rows.push([...run]);
   }
   return rows;
 }

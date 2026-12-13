@@ -3,26 +3,50 @@
 A festive push-and-promote board game for two players, and a small
 TypeScript engine to play it with.
 
-Placing a snowball jostles every piece around it one square away. Line up
-three of your snowballs and they roll together into a snowman. Win by lining
-up three snowmen (a **parade**) or by building four of them (a **family**).
+Frost and Holly take turns putting snowballs on a stepped snowy tree. Each
+piece you place jostles every piece around it one square away. Line up three
+of your pieces and they come back to you as snowmen, which are heavier and
+harder to shove. You win with:
+
+- **parade:** three of your snowmen in a row,
+- **family:** all eight of your snowmen on the tree, or
+- **jingle:** capturing all three of your opponent's bells. Each player keeps a
+  bell hanging near the top of the tree, and knocking an opposing bell off
+  captures it.
 
 ```
    a b c d e f g
-7  . . . . . . .  7
-6  o . x . . . x  6
-5  . x . . . . .  5
-4  . . x ^ o . .  4
-3  . . . . . . .  3
-2  o . . . o . .  2
-1  x o . . o . .  1
+7      . . .      7
+6    . . . . .    6
+5  . o h . . o .  5
+4  . . x . . . .  4
+3  . f . x . . .  3
+2    . . . . .    2
+1      . . .      1
    a b c d e f g
-Frost (o/O)  supply: 6 snowballs, 0 snowmen  ·  built 0
-Holly (x/X)  supply: 4 snowballs, 1 snowman  ·  built 1
-Turn 19: Frost to place a piece
+Frost (o O f)  supply: 6 snowballs, 0 snowmen  ·  bells in hand 2  ·  captured 0
+Holly (x X h)  supply: 6 snowballs, 0 snowmen  ·  bells in hand 2  ·  captured 0
+Turn 11: Frost to place a snowball or snowman
 ```
 
-The full rules are in [RULES.md](RULES.md).
+The tree has four levels, with level 1 the single top square. Bells hang on
+level 2 and can never be pushed up a level. Snowballs and snowmen ignore the
+levels.
+
+```
+   a b c d e f g
+7      4 4 4      7
+6    3 3 3 3 3    6
+5  4 3 2 2 2 3 4  5
+4  4 3 2 1 2 3 4  4
+3  4 3 2 2 2 3 4  3
+2    3 3 3 3 3    2
+1      4 4 4      1
+   a b c d e f g
+```
+
+The full rules are in [RULES.md](RULES.md), including how the engine settles
+the cases the published rules leave open.
 
 ## Quick start
 
@@ -37,32 +61,38 @@ npm run selfplay -- --games 50 --frost minimax --holly greedy
 npm run check                                  # typecheck + tests
 ```
 
-In the terminal game you type moves like `c3` (snowball), `c3+` (snowman),
-`build a1-c1` and `gather c3`. Type `help`, `moves` or `rules` at any time.
+In the terminal game you type moves like `bell c4` (hang your bell), `c3`
+(snowball), `c3+` (snowman), `build a3-c3` (choose a row) and `gather c3`
+(take a piece back). Type `help`, `moves`, `levels` or `rules` at any time.
+`--first holly` lets Holly start.
 
 ## Using the engine
 
 ```ts
 import { applyMove, createGame, parseMove, renderBoard, searchAgent } from './src/index.ts';
 
-let state = createGame(); // or createGame({ size: 9, snowballs: 15 })
-state = applyMove(state, parseMove('c3', state.config.size)).state;
+let state = createGame(); // Frost starts by hanging a bell
+state = applyMove(state, parseMove('bell c4', 7)).state;
+state = applyMove(state, parseMove('a4', 7)).state;
 
 const computer = searchAgent({ depth: 2 });
 const { state: next, events } = applyMove(state, computer(state));
-console.log(events); // placed, pushed, fellOff, built, gathered, turnEnded, gameOver
+console.log(events.map((e) => e.type)); // e.g. [ 'hung' ]
 console.log(renderBoard(next));
 ```
 
 - **State is immutable, plain JSON.** `applyMove` returns a new state and
   never changes the old one. That makes undo, saving and sending states over
   a network straightforward.
-- **A turn can involve more than one decision.** After placing, the phase may
-  become `build` (choose which row to roll up) or `gather` (choose a piece to
-  take back) before the turn passes. `legalMoves(state)` always lists exactly
-  the valid choices, and `state.turn` says who makes them.
-- **Events** describe what happened, in order, for animation or commentary.
-  `describeEvent` turns one into a sentence.
+- **A turn can involve more than one decision.** The phase moves from `hang`
+  (only when your bell is missing) to `place`, and sometimes to `choose`
+  (pick a row to build or a piece to gather) before the turn passes.
+  `legalMoves(state)` always lists exactly the valid choices, and
+  `state.turn` says who makes them.
+- **Events** describe what happened, in order, for animation or commentary:
+  `hung`, `placed`, `pushed`, `fellOff`, `captured`, `scooped`, `built`,
+  `gathered`, `turnEnded` and `gameOver`. `describeEvent` turns one into a
+  sentence.
 - **Diagrams.** `fromDiagram` builds a position from text, which is handy for
   tests and puzzles. `toDiagram` goes the other way.
 - **Illegal moves** throw an `IllegalMoveError`.
@@ -73,12 +103,12 @@ Pass any of these to `createGame`:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `size` | `7` | The board is size × size (3–26). |
-| `trees` | `['d4']` | Obstacle squares. Defaults to the centre on odd boards, none on even ones. |
-| `snowballs` | `12` | Snowballs per player. |
-| `lineLength` | `3` | Row length for building and parades; also the snowball cost of a snowman. |
-| `snowmenToWin` | `4` | Snowmen to build for a family win (`0` turns it off). |
-| `turnLimit` | `200` | Turns before the game is drawn (`0` turns it off). |
+| `layout` | the tree above | The board as rows of level numbers, top rank first; `-` is off the tree. |
+| `pieces` | `8` | Snowballs each player starts with, and snowmen on the tree for a family win. |
+| `bells` | `3` | Bells per player; capturing them all wins (`0` plays without bells). |
+| `bellLevel` | `2` | The level bells hang on and can never be pushed above. |
+| `lineLength` | `3` | Pieces in a row needed to build, and snowmen in a row needed for a parade. |
+| `turnLimit` | `0` | Turns before the game is drawn (`0` means no limit). |
 
 ### Computer players
 
@@ -90,7 +120,8 @@ Pass any of these to `createGame`:
 
 Each is a function `(state) => move`, and `playMatch` runs a whole game
 between two of them. They take a seeded random number generator, so a seed
-replays a game exactly.
+replays a game exactly. Computer-only games in the CLI and in `selfplay`
+use a 300-turn limit unless you pass `--turn-limit`.
 
 ## Project layout
 
@@ -98,11 +129,11 @@ replays a game exactly.
 src/
   types.ts      state, moves, events, config
   engine.ts     createGame, legalMoves, applyMove: all the rules
-  board.ts      coordinates, square names, rows
-  config.ts     defaults and validation
+  board.ts      the tree's squares and levels, square names, rows
+  config.ts     the default tree, settings and validation
   position.ts   fromDiagram / toDiagram
   notation.ts   formatMove / parseMove
-  render.ts     text board, status line, event commentary
+  render.ts     text board, level map, status line, event commentary
   ai.ts         random, greedy and minimax players
   match.ts      playMatch
   rng.ts        seeded random numbers
@@ -113,7 +144,6 @@ test/                 node:test suites, one test per rule
 
 ## Status
 
-Version 0.1. The rules are fully implemented and tested, but no human has
-playtested them yet. In computer games, most wins come from building a
-family, and parades are rare. Changing the settings is the quickest way to
-experiment.
+Version 0.2. The rules are fully implemented and tested. In computer games
+all three wins happen. Random players mostly win by parade. The greedy and
+minimax players hunt bells hard, so most of their games end in a jingle.

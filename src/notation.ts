@@ -1,9 +1,11 @@
 import { colOf, parseSquare, rowOf, squareName, toIndex } from './board.ts';
 import type { Move } from './types.ts';
 
-/** `c3` snowball, `c3+` snowman, `build a1-c1`, `gather c3`. */
+/** `c3` snowball, `c3+` snowman, `bell c4`, `build a1-c1`, `gather c3`. */
 export function formatMove(move: Move, size: number): string {
   switch (move.type) {
+    case 'hang':
+      return `bell ${squareName(move.at, size)}`;
     case 'place':
       return squareName(move.at, size) + (move.kind === 'snowman' ? '+' : '');
     case 'build': {
@@ -22,13 +24,16 @@ export function parseMove(text: string, size: number): Move {
   if ((match = /^([a-z]\d{1,2})(\+?)$/.exec(input))) {
     return { type: 'place', kind: match[2] ? 'snowman' : 'snowball', at: parseSquare(match[1], size) };
   }
+  if ((match = /^(?:bell|hang) ([a-z]\d{1,2})$/.exec(input))) {
+    return { type: 'hang', at: parseSquare(match[1], size) };
+  }
   if ((match = /^build ([a-z]\d{1,2}) ?- ?([a-z]\d{1,2})$/.exec(input))) {
     return { type: 'build', line: squaresBetween(parseSquare(match[1], size), parseSquare(match[2], size), size) };
   }
   if ((match = /^gather ([a-z]\d{1,2})$/.exec(input))) {
     return { type: 'gather', at: parseSquare(match[1], size) };
   }
-  throw new SyntaxError(`Can't read "${text}". Try "c3", "c3+", "build a1-c1" or "gather c3".`);
+  throw new SyntaxError(`Can't read "${text}". Try "c3", "c3+", "bell c4", "build a1-c1" or "gather c3".`);
 }
 
 /** The squares on the straight line from a to b inclusive, ascending. */
