@@ -308,13 +308,41 @@ fewer than 10 games/s:
 
 ---
 
+## First run: 30 minutes on 4 CPU cores
+
+Run on 2026-12-13 with a smaller network (32 channels × 4 blocks) and these settings:
+- pre-training: 1,500 games of two-turn alpha-beta (1,500 steps, 55 s);
+- self-play: 104 rounds of 48 games, 32 simulations a decision;
+- totals: 4,992 games and 193k samples in about 10 minutes of self-play, so
+  8.4 games/s on 3 worker processes.
+
+The final network, at 64 simulations unless noted:
+
+| Opponent | W | D | L | Elo |
+| --- | --- | --- | --- | --- |
+| random | 100 | 0 | 0 | — |
+| greedy (one turn) | 100 | 0 | 0 | — |
+| itself without search | 99 | 0 | 1 | +798 ± 156 |
+| alpha-beta, 2 turns | 71 | 2 | 27 | +164 ± 78 |
+| alpha-beta, 3 turns (the browser's hard level) | 27 | 0 | 33 | −35 ± 90 |
+| the same, at 256 simulations | 34 | 0 | 26 | +47 ± 91 |
+
+What self-play already shows, early and from a weak network:
+- **Bells matter more than the alpha-beta games suggested.** Bells decide
+  about half of self-play games (48–57% by stage of the run). In games
+  between two-turn searchers they decided 21%.
+- **Games are shorter:** 34 turns against 65.
+- **Going first gives no clear edge:** the first player scored 0.49–0.51.
+  Every game's first turn was searched, and 10% had random first turns.
+  Treat this as a hint for now; the analysis run is what settles it.
+
 ## Milestones
 
 | # | What | Where | Done when |
 | --- | --- | --- | --- |
 | 0 | Fast verified rules, search, arena, tuned evaluation | Laptop | ✅ Done (this change) |
-| 1 | Python rules port with trace tests and symmetry tables | Laptop | The trace replay is identical on 5,000 games; CI runs it |
-| 2 | Network, Gumbel search, self-play and trainer, smoke-tested | Laptop CPU | A 30-minute CPU run beats random 95%+ and greedy 60%+ |
+| 1 | Python rules port with trace tests and symmetry tables | Laptop | ✅ The trace replay is identical on 5,000 games; CI runs it |
+| 2 | Network, Gumbel search, self-play and trainer, smoke-tested | Laptop CPU | ✅ A 30-minute CPU run beats random 95%+ and greedy 60%+ (see below) |
 | 3 | Head-start games and pre-training | cpu3c pod + laptop | The pre-trained network at 128 simulations beats depth-2 search |
 | 4 | Pilot on Runpod | RTX 3090 pod | Measured games/hour and $/hour; the cost table updated with them |
 | 5 | Main run | RTX 3090 pod | The stop rule fires; the final network beats `timed:1000` by a clear margin |

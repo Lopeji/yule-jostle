@@ -17,6 +17,7 @@ Gumbel search. The plan and the reasons behind it are in
 | `yule/learn.py` | Replay buffer (with symmetry augmentation) and the training step. |
 | `yule/pretrain.py` | Samples from alpha-beta games, for a head start. |
 | `yule/arena.py` | Matches between networks, random play and the TypeScript players. |
+| `yule/evaluate.py` | Plays a saved network against fixed opponents: `python -m yule.evaluate runs/x/best.pt --vs random greedy minimax:2`. |
 | `yule/train.py` | The whole run: pre-training, self-play rounds, checkpoints, evaluation. |
 | `runpod.sh` | Sets up a Runpod pod and starts a run in tmux. |
 

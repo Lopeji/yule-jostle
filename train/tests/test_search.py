@@ -87,3 +87,9 @@ def test_symmetric_policy_targets_stay_on_legal_moves():
         image = sym.apply(i, pos)
         q = sym.policy(i, p)
         assert set(np.nonzero(q)[0]) == set(legal_codes(core, image))
+
+
+def test_arena_handles_games_ending_at_the_turn_limit():
+    core = Core.load(turnLimit=6)
+    result = match(core, RandomPlayer(), RandomPlayer(), 20, random_turns=0)
+    assert result.draws > 0 and result.wins + result.draws + result.losses == 20

@@ -148,7 +148,8 @@ def match(core: Core, a: Player, b: Player, games: int, random_turns: int = 2, s
     live = [i for i in range(games) if positions[i].phase != OVER]
     while live:
         for player, is_a in ((a, True), (b, False)):
-            mine = [i for i in live if (positions[i].turn == a_side[i]) == is_a]
+            # A game can end on the other player's move in this same pass (a turn-limit draw hands the turn over).
+            mine = [i for i in live if positions[i].phase != OVER and (positions[i].turn == a_side[i]) == is_a]
             if not mine:
                 continue
             for i, m in zip(mine, player.moves(core, [positions[i] for i in mine], rng)):

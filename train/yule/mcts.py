@@ -158,6 +158,8 @@ class _Tree:
 def search(core: Core, roots: Sequence[Pos], evaluate: Evaluator, cfg: SearchConfig,
            rng: np.random.Generator) -> list[SearchResult]:
     """Search each root position (none may be over). Positions with one legal move aren't searched."""
+    if any(p.phase == OVER for p in roots):
+        raise ValueError("search: a root position is already over")
     results: list[SearchResult | None] = [None] * len(roots)
     nodes = [Node(p) for p in roots]
     legal = [legal_codes(core, p) for p in roots]
