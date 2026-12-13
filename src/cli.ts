@@ -85,10 +85,11 @@ async function main(): Promise<void> {
         console.log('Bye!');
         return;
       }
+      const mover = state.turn === 'frost' ? 'Frost' : 'Holly';
       const { state: next, events } = applyMove(state, move);
       state = next;
       if (quiet) continue;
-      if (agent) console.log(`\n${state.turn === 'frost' ? 'Holly' : 'Frost'} plays ${formatMove(move, size)}`);
+      if (agent) console.log(`\n${mover} plays ${formatMove(move, size)}`);
       for (const event of events) {
         const line = describeEvent(event, size);
         if (line) console.log(`  ${line}`);
