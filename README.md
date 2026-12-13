@@ -69,8 +69,8 @@ time you reload. Click a square to hang a bell or place a piece; choose
 between snowball and snowman beside the board. Pick your side, who starts and
 the computer's strength (easy, medium or hard), or play two people on one
 screen. An evaluation bar beside the board shows who the engine thinks is
-ahead: about 1.5 is worth a captured bell, and `W3` means a forced win in
-three turns.
+ahead: a captured bell or a snowman is worth about 0.9, and `W3` means a
+forced win in three turns.
 
 `npm run build:web` writes the whole game as one self-contained file,
 `dist/web/index.html`, that you can open directly or host anywhere.
@@ -133,6 +133,7 @@ Pass any of these to `createGame`:
 | `random` | Any legal move. |
 | `greedy` | Looks one turn ahead. |
 | `minimax[:depth]` | Alpha-beta search, two turns deep by default. |
+| `timed[:ms]` | Searches one more turn at a time until its time is up: 1 s a move by default. The terminal game's opponent unless you pick another. |
 
 Each is a function `(state) => move`, and `playMatch` runs a whole game
 between two of them. They take a seeded random number generator, so a seed
@@ -145,14 +146,41 @@ use a 300-turn limit unless you pass `--turn-limit`.
 time until it runs out of depth or time, and returns:
 
 - `score`: the advantage, positive for Frost, where a captured bell is about
-  1.5;
+  0.9;
 - `win`: a forced win, if the search found one, with the winner and how many
   of their turns it takes;
 - `best` and `line`: the best move and the line of play it expects;
 - `depth` and `nodes`.
 
-`onDepth` reports each depth as it finishes. A whole-turn search costs about
-0.1 ms a position, so three turns ahead takes well under a second.
+`onDepth` reports each depth as it finishes.
+
+The search runs on a fast copy of the rules (`src/core.ts`: typed arrays,
+moves as integers). The tests play hundreds of random games through it and
+through `engine.ts` side by side, and check every position, legal move and
+score. With a transposition table and good move ordering, three turns ahead
+takes 30–300 ms and four takes 0.1–3 s.
+
+### Measuring and tuning the computer
+
+```sh
+npm run arena -- --a minimax:3 --b minimax:2 --games 100
+npm run tune -- --games 2000 --out tuned.json
+npm run arena -- --a minimax:3 --a-weights tuned.json --b minimax:3
+```
+
+- **`arena`** plays two players against each other. Every opening is random
+  and is played twice, once with each player on each side. It prints the
+  score and the rating difference it implies (Elo, with a 95% margin).
+- **`tune`** fits the evaluation's 12 weights to results. It plays
+  self-play games from random openings and records each position's features
+  and how the game ended. Then it fits the weights so the score predicts the
+  result, holding back a fifth of the games to check the fit. It also prints
+  some facts about the games: how often the first player wins, how games end,
+  and how long they last.
+
+[docs/neural-network-plan.md](docs/neural-network-plan.md) is the plan for the
+next step: a network that learns the game by playing itself, trained on a
+rented GPU, and what we want to learn from it.
 
 ## Project layout
 
@@ -165,7 +193,9 @@ src/
   position.ts   fromDiagram / toDiagram
   notation.ts   formatMove / parseMove
   render.ts     text board, level map, status line, event commentary
-  ai.ts         random, greedy and minimax players, analyse
+  core.ts       the same rules on typed arrays, and the evaluation, for search
+  search.ts     alpha-beta search with a transposition table
+  ai.ts         random, greedy, minimax and timed players, analyse
   match.ts      playMatch
   rng.ts        seeded random numbers
   cli.ts        the terminal game
@@ -176,12 +206,22 @@ web/
   contracts.ts  the interfaces between those parts
 scripts/web.ts        serves or builds the browser game
 scripts/selfplay.ts   computer-vs-computer statistics
+scripts/arena.ts      strength matches between two players
+scripts/tune.ts       fits the evaluation weights to self-play results
+docs/                 the plan for a self-taught network
 test/                 node:test suites, one test per rule
 ```
 
 ## Status
 
-Version 0.3: the rules are fully implemented and tested, and you can play them in
-the terminal or the browser. In computer games
-all three wins happen. Random players mostly win by parade. The greedy and
-minimax players hunt bells hard, so most of their games end in a jingle.
+Version 0.4: the rules are fully implemented and tested, and you can play them in
+the terminal or the browser. The computer searches 10–20 times faster than in
+0.3 and plays with evaluation weights fitted to self-play results.
+
+In 2,000 games between two-turn searchers:
+- 60% ended in a parade, 21% in a jingle and 13% in a family win;
+- the first player won 59% of the decided games;
+- games lasted 65 turns on average.
+
+Each extra turn of lookahead wins most games against the depth below it. The
+[network plan](docs/neural-network-plan.md) has the full numbers.

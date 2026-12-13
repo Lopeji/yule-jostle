@@ -25,8 +25,8 @@ import type { Agent, GameState, Move, Player } from './index.ts';
 const USAGE = `Yule Jostle: a festive push-and-promote board game
 
 Usage: node src/cli.ts [options]
-  --frost <who>        human | random | greedy | minimax[:depth]   (default: human)
-  --holly <who>        same choices                                 (default: minimax)
+  --frost <who>        human | random | greedy | minimax[:depth] | timed[:ms]   (default: human)
+  --holly <who>        same choices                     (default: timed, i.e. 1 s a move)
   --first <player>     frost | holly                                (default: frost)
   --seed <n>           seed for the computer players (default: random)
   --turn-limit <n>     draw after n turns (default: none, or 300 for computer-only games)
@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       frost: { type: 'string', default: 'human' },
-      holly: { type: 'string', default: 'minimax' },
+      holly: { type: 'string', default: 'timed' },
       first: { type: 'string', default: 'frost' },
       seed: { type: 'string' },
       'turn-limit': { type: 'string' },

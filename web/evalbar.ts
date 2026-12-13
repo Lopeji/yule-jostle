@@ -6,8 +6,13 @@
 import type { Analysis, Player } from '../src/index.ts';
 import type { EvalBar } from './contracts.ts';
 
-/** Score scale: one captured bell (about 1.5) moves the bar to roughly 72/28. */
-const K = 3;
+/**
+ * Score scale. Tuning found that a score of s wins about 1 / (1 + e^(-s / 1.71))
+ * of games between two-turn searchers, and this K makes the fill match that:
+ * the bar shows roughly Frost's chance of winning. One captured bell (about
+ * 0.9) moves it to about 63/37.
+ */
+const K = 3.42;
 const NAMES: Record<Player, string> = { frost: 'Frost', holly: 'Holly' };
 
 function formatScore(abs: number): string {

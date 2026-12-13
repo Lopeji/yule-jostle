@@ -25,12 +25,12 @@ export type WorkerMessage = { readonly type: 'ready' } | EngineResponse;
 /** Default thinking time for the eval bar. */
 export const ANALYSIS_TIME_MS = 2000;
 /** The eval bar searches at most this many turns ahead. */
-export const ANALYSIS_MAX_DEPTH = 6;
+export const ANALYSIS_MAX_DEPTH = 12;
 /** How often the easy computer plays a random move instead of its best one-turn move. */
 export const EASY_RANDOM_CHANCE = 0.25;
-/** How long the hard computer may spend searching deeper than one turn. */
+/** How long the hard computer may think. It searches deeper until half of this has passed. */
 export const HARD_TIME_MS = 2500;
-const HARD_DEPTH = 3;
+const HARD_DEPTH = 12;
 
 /** Analyse a position for the eval bar, searching deeper until `timeMs` runs out. */
 export function analysePosition(state: GameState, timeMs: number = ANALYSIS_TIME_MS): Analysis {
@@ -48,7 +48,7 @@ export function chooseMove(state: GameState, level: Level, rng: Rng, hardTimeMs:
     case 'medium':
       return searchAgent({ depth: 2, rng })(state);
     case 'hard':
-      return analyse(state, { maxDepth: HARD_DEPTH, timeMs: hardTimeMs }).best ?? pick(moves, rng);
+      return searchAgent({ depth: HARD_DEPTH, timeMs: hardTimeMs, rng })(state);
     default:
       throw new RangeError(`Unknown level "${String(level)}"`);
   }

@@ -49,7 +49,8 @@ describe('analysis', () => {
     const hollyToMove = analyse(fromDiagram(rows, { captured: { frost: 2 }, turn: 'holly' }), { maxDepth: 2 });
     for (const result of [frostToMove, hollyToMove]) {
       assert.equal(result.win, null);
-      assert.ok(result.score > 2, `score ${result.score} should show Frost two bells up`);
+      // A captured bell is worth about 0.9, so two bells up is well over 1.5.
+      assert.ok(result.score > 1.5, `score ${result.score} should show Frost two bells up`);
     }
   });
 

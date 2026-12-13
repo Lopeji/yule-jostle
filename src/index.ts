@@ -6,5 +6,7 @@ export * from './position.ts';
 export * from './notation.ts';
 export * from './render.ts';
 export * from './rng.ts';
+export * from './core.ts';
+export * from './search.ts';
 export * from './ai.ts';
 export * from './match.ts';
