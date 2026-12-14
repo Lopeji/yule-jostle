@@ -67,8 +67,9 @@ npm run check                                  # typecheck + tests
 `npm run web` serves the game at http://localhost:5173 and rebuilds it every
 time you reload. Click a square to hang a bell or place a piece; choose
 between snowball and snowman beside the board. Pick your side, who starts and
-the computer's strength (easy, medium or hard), or play two people on one
-screen. An evaluation bar beside the board shows who the engine thinks is
+the computer's strength (easy, medium, hard or master), or play two people on
+one screen. Master is the trained network (see below), and thinks for up to
+three seconds a move. An evaluation bar beside the board shows who the engine thinks is
 ahead: a captured bell or a snowman is worth about 0.9, and `W3` means a
 forced win in three turns.
 
@@ -178,9 +179,22 @@ npm run arena -- --a minimax:3 --a-weights tuned.json --b minimax:3
   some facts about the games: how often the first player wins, how games end,
   and how long they last.
 
-[docs/neural-network-plan.md](docs/neural-network-plan.md) is the plan for the
-next step: a network that learns the game by playing itself, trained on a
-rented GPU, and what we want to learn from it.
+### The trained network
+
+The master level plays a small network that learned the game by playing
+itself (`train/`), trained for 1.5 hours on a rented GPU after a head start
+from the alpha-beta engine. In its final tests it beat depth-4 search 34–5
+(one draw) and the one-second-per-move engine 36–4.
+[docs/neural-network-plan.md](docs/neural-network-plan.md) has the plan, the
+pilot's results and what we want to learn from it.
+
+`src/net.ts` runs the network and its search in TypeScript, from the file in
+`models/`; `test/net.test.ts` checks it against outputs recorded by the Python
+code. To play it in the terminal arena:
+
+```
+node scripts/arena.ts --a net:64 --model models/pilot-2026-12-14.ynet --b timed:1000 --games 20
+```
 
 ## Project layout
 
@@ -196,6 +210,7 @@ src/
   core.ts       the same rules on typed arrays, and the evaluation, for search
   search.ts     alpha-beta search with a transposition table
   ai.ts         random, greedy, minimax and timed players, analyse
+  net.ts        the trained network and its search
   match.ts      playMatch
   rng.ts        seeded random numbers
   cli.ts        the terminal game
@@ -211,7 +226,8 @@ scripts/tune.ts       fits the evaluation weights to self-play results
 scripts/export-traces.ts, teacher-games.ts, move-server.ts
                       data for and from the Python training code
 train/                self-play training for a network (Python, PyTorch)
-docs/                 the plan for a self-taught network
+models/               trained networks, exported by train/yule/export.py
+docs/                 the plan for a self-taught network, and the pilot's results
 test/                 node:test suites, one test per rule
 ```
 

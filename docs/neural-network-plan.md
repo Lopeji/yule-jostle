@@ -388,7 +388,7 @@ network against an earlier version of itself.
 | 4 | Pilot on Runpod | RTX PRO 4500 pod | ✅ See "Pilot results" below. The final network beat depth-4 search 34–5 (1 draw) and `timed:1000` 36–4 |
 | 5 | Main run | RTX 3090 pod | The stop rule fires; the final network beats `timed:1000` by a clear margin |
 | 6 | Strategy reports | Pod + laptop | The seven analyses above written up in `docs/strategy/` |
-| 7 | In the browser: master level and coach overlay | Laptop | The network runs in the worker in about 10 ms a position; the page stays responsive |
+| 7 | In the browser: master level and coach overlay | Laptop | Master level ✅: the pilot's network runs in the worker at about 21 ms a position on a laptop, so up to 128 simulations in its 3 seconds. The coach overlay is still to do |
 
 ## Risks and what we do about them
 

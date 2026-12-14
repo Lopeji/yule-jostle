@@ -72,7 +72,7 @@ const ANALYSE_MS = 1500;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const isPlayer = (v: unknown): v is Player => v === 'frost' || v === 'holly';
-const isLevel = (v: unknown): v is Level => v === 'easy' || v === 'medium' || v === 'hard';
+const isLevel = (v: unknown): v is Level => v === 'easy' || v === 'medium' || v === 'hard' || v === 'master';
 
 function byId<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);

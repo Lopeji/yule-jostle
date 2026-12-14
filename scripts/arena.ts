@@ -3,6 +3,7 @@
  *
  *   node scripts/arena.ts --a minimax:3 --b minimax:2 --games 100
  *   node scripts/arena.ts --a minimax:3 --a-weights tuned.json --b minimax:3
+ *   node scripts/arena.ts --a net:64 --model models/pilot-2026-12-14.ynet --b timed:1000 --games 20
  *
  * Each pair of games starts from the same random opening (both sides play
  * `randomTurns` random turns), once with each player on each side, so the
@@ -12,7 +13,9 @@
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { agentFromSpec, applyMove, createGame, legalMoves, mulberry32, pick, winnerOf } from '../src/index.ts';
-import type { Agent, EvalWeights, Player } from '../src/index.ts';
+import type { Agent, EvalWeights, Player, Rng } from '../src/index.ts';
+import { loadNetwork, networkMove } from '../src/net.ts';
+import type { Network } from '../src/net.ts';
 
 export interface ArenaResult {
   games: number;
@@ -31,12 +34,12 @@ export function arena(
   a: (rng: () => number) => Agent,
   b: (rng: () => number) => Agent,
   games: number,
-  { turnLimit = 300, randomTurns = 2 } = {},
+  { turnLimit = 300, randomTurns = 2, first = 0 } = {},
 ): ArenaResult {
   let wins = 0;
   let draws = 0;
   let turns = 0;
-  for (let g = 0; g < games; g++) {
+  for (let g = first; g < first + games; g++) {
     const seed = Math.floor(g / 2) + 1;
     const aPlays: Player = g % 2 === 0 ? 'frost' : 'holly';
     const agents = { frost: null as Agent | null, holly: null as Agent | null };
@@ -81,17 +84,29 @@ if (isMain) {
       'random-turns': { type: 'string', default: '2' },
       'a-weights': { type: 'string' },
       'b-weights': { type: 'string' },
+      model: { type: 'string' },
+      first: { type: 'string', default: '0' },
     },
   });
+  // `net[:simulations]` plays the network in --model.
+  let net: Network | undefined;
+  const player = (spec: string, rng: Rng, w?: EvalWeights): Agent => {
+    const [name, arg] = spec.split(':');
+    if (name !== 'net') return agentFromSpec(spec, rng, w);
+    if (values.model === undefined) throw new Error('net players need --model');
+    net ??= loadNetwork(readFileSync(values.model));
+    const simulations = Number(arg ?? 64);
+    return (state) => networkMove(net!, state, simulations);
+  };
   const weights = (file?: string) => (file === undefined ? undefined : (JSON.parse(readFileSync(file, 'utf8')) as EvalWeights));
   const aWeights = weights(values['a-weights']);
   const bWeights = weights(values['b-weights']);
   const t = performance.now();
   const r = arena(
-    (rng) => agentFromSpec(values.a, rng, aWeights),
-    (rng) => agentFromSpec(values.b, rng, bWeights),
+    (rng) => player(values.a, rng, aWeights),
+    (rng) => player(values.b, rng, bWeights),
     Number(values.games),
-    { turnLimit: Number(values['turn-limit']), randomTurns: Number(values['random-turns']) },
+    { turnLimit: Number(values['turn-limit']), randomTurns: Number(values['random-turns']), first: Number(values.first) },
   );
   const sign = r.elo >= 0 ? '+' : '';
   const label = (spec: string, file?: string) => (file === undefined ? spec : `${spec} (${file})`);

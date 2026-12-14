@@ -18,6 +18,7 @@ costs and goals are in [docs/neural-network-plan.md](../docs/neural-network-plan
 | `yule/teacher.py` | Turns head-start games from the alpha-beta engine into samples. |
 | `yule/opponent.py` | Plays the network against the TypeScript engine's players through `scripts/move-server.ts`. |
 | `yule/run.py` | The training loop: self-play, then train, checkpoint and evaluate, repeated. It resumes from its output folder. |
+| `yule/export.py` | Writes a network for the TypeScript engine (`models/*.ynet`): batch norms folded in, float16 weights. It also writes `test/fixtures/net-golden.json`, outputs and search results that `test/net.test.ts` checks `src/net.ts` against. |
 
 ## Checking the rules
 

@@ -11,8 +11,8 @@ import type { Analysis, GameState, Move, Player } from '../src/index.ts';
 
 export type { Analysis };
 
-/** Computer strength. */
-export type Level = 'easy' | 'medium' | 'hard';
+/** Computer strength. Master plays the trained network (src/net.ts). */
+export type Level = 'easy' | 'medium' | 'hard' | 'master';
 
 export interface EngineClient {
   /**

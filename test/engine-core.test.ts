@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import { applyMove, createGame, fromDiagram, legalMoves, mulberry32 } from '../src/index.ts';
 import type { GameState, Move } from '../src/index.ts';
 import type { Level } from '../web/contracts.ts';
 import { createEngine } from '../web/engine-client.ts';
-import { chooseMove, handleRequest } from '../web/engine-core.ts';
+import { chooseMove, handleRequest, setNetwork } from '../web/engine-core.ts';
+import { loadNetwork } from '../src/net.ts';
 import type { EngineRequest, WorkerMessage } from '../web/engine-core.ts';
 import { place } from './helpers.ts';
 
@@ -22,7 +24,8 @@ function tree(rows: Record<number, string>): string[] {
   return EMPTY.map((row, i) => rows[i] ?? row);
 }
 
-const LEVELS: readonly Level[] = ['easy', 'medium', 'hard'];
+// Master without the network plays as hard; with it, see 'master plays the trained network'.
+const LEVELS: readonly Level[] = ['easy', 'medium', 'hard', 'master'];
 
 function positions(): Record<string, GameState> {
   const fresh = createGame();
@@ -74,6 +77,23 @@ describe('engine core', () => {
     if (response.type !== 'move') return;
     const after = applyMove(state, response.move).state;
     assert.equal(after.phase.kind === 'over' && after.phase.winner, 'frost');
+  });
+
+  test('master plays the trained network, and takes a win this turn', () => {
+    setNetwork(loadNetwork(readFileSync(new URL('../models/pilot-2026-12-14.ynet', import.meta.url))));
+    try {
+      for (const [name, state] of Object.entries(positions())) {
+        assert.doesNotThrow(() => assertLegal(state, chooseMove(state, 'master', mulberry32(1), 300)), name);
+      }
+      const state = winThisTurn();
+      const after = applyMove(state, chooseMove(state, 'master', mulberry32(1), 300)).state;
+      assert.equal(after.phase.kind === 'over' && after.phase.winner, 'frost');
+      // Rules the network wasn't trained on: master plays as hard.
+      const variant = createGame({ lineLength: 4 });
+      assertLegal(variant, chooseMove(variant, 'master', mulberry32(1), 100));
+    } finally {
+      setNetwork(null);
+    }
   });
 
   test('the same seed picks the same move', () => {
