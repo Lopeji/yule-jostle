@@ -28,6 +28,8 @@ async function bundle(entry: string, define: Record<string, string> = {}): Promi
     minify: true,
     write: false,
     define,
+    // The trained network (models/*.ynet), embedded in the worker as bytes.
+    loader: { '.ynet': 'binary' },
     logLevel: 'silent',
   });
   return result.outputFiles[0].text;
@@ -38,8 +40,13 @@ function safeInline(code: string, tag: 'script' | 'style'): string {
   return code.replace(new RegExp(`</${tag}`, 'gi'), `<\\/${tag}`);
 }
 
+/** The engine worker's script, with the trained network embedded. */
+export function buildWorker(): Promise<string> {
+  return bundle('engine-worker.ts');
+}
+
 export async function buildPage(): Promise<string> {
-  const worker = await bundle('engine-worker.ts');
+  const worker = await buildWorker();
   const app = await bundle('app.ts', { __WORKER_SOURCE__: JSON.stringify(worker) });
   const css = readFileSync(join(web, 'style.css'), 'utf8');
   const html = readFileSync(join(web, 'index.html'), 'utf8');

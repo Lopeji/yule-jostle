@@ -1,152 +1,162 @@
-"""Self-play: many games in lockstep, one network batch per simulation step.
-
-Each decision records a training sample:
-    planes   uint8 [PLANES, size, size], from the mover's side
-    policy   float32 [moves], the search's improved policy (zero off the legal moves)
-    value    the game's result for the mover, averaged with the search's own estimate
-    outcome  how the game ended: parade, family, jingle or draw (OUTCOMES in net.py)
-    left     turns left until the game ended, in hundreds
-
-Decisions with one legal move are played but not recorded: there is nothing to learn.
-"""
+"""Self-play: many games at once, every decision searched, every searched position kept as a training sample."""
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
-from typing import Sequence
 
 import numpy as np
-import torch
 
 from .encode import PLANES, Encoder
 from .game import FAMILY, JINGLE, OVER, PARADE, Core, Pos, legal_codes, new_game, play
-from .mcts import SearchConfig, search
-from .net import Net
+from .mcts import Evaluator, SearchConfig, search
 
-OUTCOME_INDEX = {PARADE: 0, FAMILY: 1, JINGLE: 2}
-DRAW_OUTCOME = 3
-
-
-def outcome_index(pos: Pos) -> int:
-    return OUTCOME_INDEX.get(pos.reason, DRAW_OUTCOME) if pos.winner >= 0 else DRAW_OUTCOME
-
-
-class NetEvaluator:
-    """Turns positions into (logits, values) with one forward pass."""
-
-    def __init__(self, core: Core, net: Net, device: str = "cpu"):
-        self.core = core
-        self.net = net.eval()
-        self.device = device
-        self.encoder = Encoder(core)
-        self.calls = 0
-        self.positions = 0
-
-    @torch.no_grad()
-    def __call__(self, positions: Sequence[Pos]) -> tuple[np.ndarray, np.ndarray]:
-        x = np.empty((len(positions), PLANES, self.core.size, self.core.size), dtype=np.uint8)
-        for i, p in enumerate(positions):
-            self.encoder.encode(p, x[i])
-        logits, value, _, _ = self.net(torch.from_numpy(x).to(self.device))
-        self.calls += 1
-        self.positions += len(positions)
-        return logits.float().cpu().numpy(), value.float().cpu().numpy()
+OUTCOME_OF_REASON = {PARADE: 0, FAMILY: 1, JINGLE: 2}  # anything else is a draw (3)
 
 
 @dataclass
 class SelfPlayConfig:
+    games: int = 64
+    concurrent: int = 64
+    # Share of games that open with random moves for the first `random_turns` turns, so the
+    # network sees openings it would never choose.
+    random_opening_share: float = 0.1
+    random_turns: int = 1
     search: SearchConfig = field(default_factory=SearchConfig)
-    sample_turns: int = 6  # sample moves from the improved policy for this many turns, then play the best
-    random_opening: float = 0.1  # share of games whose first turn (both players) is random
-    value_mix: float = 0.5  # weight of the search's value in the value target
-    turn_limit: int = 200
 
 
 @dataclass
 class Samples:
-    planes: np.ndarray
-    policy: np.ndarray
-    value: np.ndarray
-    outcome: np.ndarray
-    left: np.ndarray
+    """Training samples as arrays, one row per searched position."""
+    planes: np.ndarray  # uint8 [B, C, size, size]
+    mask: np.ndarray  # bool [B, moves]
+    policy: np.ndarray  # float16 [B, moves]
+    z: np.ndarray  # float32 [B]: the result for the player to move
+    search_value: np.ndarray  # float32 [B]: the search's value for the player to move
+    outcome: np.ndarray  # int8 [B]: parade, family, jingle, draw
+    turns_left: np.ndarray  # float32 [B], in hundreds of turns
 
     def __len__(self) -> int:
-        return len(self.value)
+        return len(self.z)
 
     @staticmethod
-    def concat(parts: Sequence["Samples"]) -> "Samples":
-        return Samples(*(np.concatenate([getattr(p, f) for p in parts]) for f in ("planes", "policy", "value", "outcome", "left")))
+    def concat(parts: list["Samples"]) -> "Samples":
+        return Samples(*(np.concatenate([getattr(p, f) for p in parts]) for f in Samples.__dataclass_fields__))
 
 
 @dataclass
-class GameRecord:
-    winner: int
-    reason: int
-    turns: int
-    first: int
-    moves: list[int]
+class GameStats:
+    games: int = 0
+    first_player_wins: int = 0
+    draws: int = 0
+    reasons: dict[str, int] = field(default_factory=dict)
+    turns: int = 0
+    decisions: int = 0
+    searched: int = 0
+    seconds: float = 0.0
+
+    def add(self, other: "GameStats") -> None:
+        for k in ("games", "first_player_wins", "draws", "turns", "decisions", "searched"):
+            setattr(self, k, getattr(self, k) + getattr(other, k))
+        self.seconds = max(self.seconds, other.seconds)
+        for r, c in other.reasons.items():
+            self.reasons[r] = self.reasons.get(r, 0) + c
 
 
-def play_games(core: Core, evaluate, games: int, cfg: SelfPlayConfig, rng: np.random.Generator) -> tuple[Samples, list[GameRecord]]:
+REASON_NAMES = ("parade", "family", "jingle", "turnLimit", "snowedIn")
+
+
+class _Game:
+    __slots__ = ("pos", "first", "random_until", "history")
+
+    def __init__(self, pos: Pos, random_until: int):
+        self.pos = pos
+        self.first = pos.turn
+        self.random_until = random_until
+        # (planes, mask, policy over all moves, mover, turn number, search value)
+        self.history: list[tuple] = []
+
+
+def play_games(core: Core, evaluate: Evaluator, cfg: SelfPlayConfig, rng: np.random.Generator) -> tuple[Samples, GameStats]:
     enc = Encoder(core)
-    positions = [new_game(core, int(rng.integers(2))) for _ in range(games)]
-    firsts = [p.turn for p in positions]
-    random_open = rng.random(games) < cfg.random_opening
-    moves: list[list[int]] = [[] for _ in range(games)]
-    # Per game: (planes, legal, improved policy, mover, search value, turn number)
-    history: list[list[tuple]] = [[] for _ in range(games)]
+    start = time.perf_counter()
+    stats = GameStats()
+    started = 0
+    active: list[_Game] = []
+    parts: list[Samples] = []
 
-    live = list(range(games))
-    while live:
-        searched = []
-        for i in live:
-            pos = positions[i]
-            if random_open[i] and pos.turn_number < 2:
-                legal = legal_codes(core, pos)
-                _advance(core, positions, moves, i, int(legal[rng.integers(len(legal))]))
-            else:
-                searched.append(i)
-        if searched:
-            results = search(core, [positions[i] for i in searched], evaluate, cfg.search, rng)
-            for i, r in zip(searched, results):
-                pos = positions[i]
+    def start_game() -> _Game:
+        nonlocal started
+        started += 1
+        random_until = cfg.random_turns * 2 if rng.random() < cfg.random_opening_share else 0
+        return _Game(new_game(core, int(rng.integers(2))), random_until)
+
+    while len(active) < cfg.concurrent and started < cfg.games:
+        active.append(start_game())
+
+    while active:
+        # Random opening moves first, then one batched search over every game that needs a decision.
+        for g in active:
+            while g.pos.phase != OVER and g.pos.turn_number < g.random_until:
+                legal = legal_codes(core, g.pos)
+                g.pos = play(core, g.pos, legal[int(rng.integers(len(legal)))])
+        waiting = [g for g in active if g.pos.phase != OVER]
+        if waiting:
+            results = search(core, [g.pos for g in waiting], evaluate, cfg.search, rng)
+            for g, r in zip(waiting, results):
+                stats.decisions += 1
                 if r.searched:
-                    history[i].append((enc.encode(pos).copy(), r.legal, r.policy.astype(np.float32), pos.turn, r.root_value, pos.turn_number))
-                    if pos.turn_number < 2 * cfg.sample_turns:
-                        m = int(r.legal[rng.choice(len(r.legal), p=r.policy)])
-                    else:
-                        m = r.move
-                else:
-                    m = r.move
-                _advance(core, positions, moves, i, m)
-        live = [i for i in live if positions[i].phase != OVER]
+                    stats.searched += 1
+                    policy = np.zeros(core.move_count, dtype=np.float32)
+                    policy[r.legal] = r.policy
+                    mask = np.zeros(core.move_count, dtype=bool)
+                    mask[r.legal] = True
+                    g.history.append((enc.encode(g.pos), mask, policy, g.pos.turn, g.pos.turn_number, r.root_value))
+                g.pos = play(core, g.pos, r.move)
+        still: list[_Game] = []
+        for g in active:
+            if g.pos.phase != OVER:
+                still.append(g)
+                continue
+            done = _finish(g, stats)
+            if done is not None:
+                parts.append(done)
+            if started < cfg.games:
+                still.append(start_game())
+        active = still
 
-    parts, records = [], []
-    for i in range(games):
-        end = positions[i]
-        records.append(GameRecord(end.winner, end.reason, end.turn_number, firsts[i], moves[i]))
-        h = history[i]
-        if not h:
-            continue
-        k = len(h)
-        planes = np.stack([s[0] for s in h])
-        policy = np.zeros((k, core.move_count), dtype=np.float32)
-        value = np.empty(k, dtype=np.float32)
-        for j, (_, legal, pol, mover, v_search, _) in enumerate(h):
-            policy[j, legal] = pol
-            z = 0.0 if end.winner < 0 else (1.0 if end.winner == mover else -1.0)
-            value[j] = (1 - cfg.value_mix) * z + cfg.value_mix * v_search
-        outcome = np.full(k, outcome_index(end), dtype=np.int64)
-        left = np.array([(end.turn_number - s[5]) / 100 for s in h], dtype=np.float32)
-        parts.append(Samples(planes, policy, value, outcome, left))
-    empty = Samples(np.zeros((0, PLANES, core.size, core.size), np.uint8), np.zeros((0, core.move_count), np.float32),
-                    np.zeros(0, np.float32), np.zeros(0, np.int64), np.zeros(0, np.float32))
-    return (Samples.concat(parts) if parts else empty), records
+    stats.seconds = time.perf_counter() - start
+    return Samples.concat([empty_samples(core), *parts]), stats
 
 
-def _advance(core: Core, positions: list[Pos], moves: list[list[int]], i: int, m: int) -> None:
-    positions[i] = play(core, positions[i], m)
-    moves[i].append(m)
+def empty_samples(core: Core) -> Samples:
+    return Samples(np.zeros((0, PLANES, core.size, core.size), np.uint8), np.zeros((0, core.move_count), bool),
+                   np.zeros((0, core.move_count), np.float16), np.zeros(0, np.float32), np.zeros(0, np.float32),
+                   np.zeros(0, np.int8), np.zeros(0, np.float32))
 
 
-def selfplay_core(turn_limit: int) -> Core:
-    return Core.load(turnLimit=turn_limit)
+def _finish(g: _Game, stats: GameStats) -> Samples | None:
+    pos = g.pos
+    stats.games += 1
+    stats.turns += pos.turn_number
+    name = REASON_NAMES[pos.reason]
+    stats.reasons[name] = stats.reasons.get(name, 0) + 1
+    if pos.winner < 0:
+        stats.draws += 1
+    elif pos.winner == g.first:
+        stats.first_player_wins += 1
+    outcome = OUTCOME_OF_REASON.get(pos.reason, 3)
+    h = g.history
+    k = len(h)
+    if k == 0:
+        return None
+    z = np.array([0.0 if pos.winner < 0 else (1.0 if pos.winner == mover else -1.0) for _, _, _, mover, _, _ in h], np.float32)
+    return Samples(
+        np.stack([x[0] for x in h]),
+        np.stack([x[1] for x in h]),
+        np.stack([x[2] for x in h]).astype(np.float16),
+        z,
+        np.array([x[5] for x in h], np.float32),
+        np.full(k, outcome, np.int8),
+        np.array([(pos.turn_number - x[4]) / 100 for x in h], np.float32),
+    )
+

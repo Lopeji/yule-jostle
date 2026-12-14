@@ -1,58 +1,58 @@
 /**
- * Games played by the alpha-beta search, for pre-training the network (train/yule/pretrain.py).
+ * Games played by the alpha-beta engine, for giving the network a head start
+ * (train/yule/teacher.py turns them into training samples).
  *
- *   node scripts/teacher-games.ts --games 2000 --depth 2 --out train/teacher.jsonl.gz
+ *   node scripts/teacher-games.ts --depth 3 --games 1000 --seed 1 --out train/data/teacher-1.jsonl.gz
  *
- * One JSON line per game: {first, moves, random}. `moves` are the move codes
- * played, in order; `random` is how many of them were random opening moves
- * (both players play `--random-turns` random turns). Every later move is the
- * search's choice, which is the policy target. Python replays the moves with
- * its own copy of the rules to get the positions.
+ * Each game opens with `--random-turns` random turns on each side (a fresh
+ * opening every game), then both sides search `--depth` turns ahead with the
+ * tuned evaluation. A line per game: the start position, every move, and
+ * which moves came from the search. Run several with different seeds to use
+ * more cores.
  */
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { coreFor, createGame, encodeMove, fromState, legalCodes, mulberry32, play, searchAgent, toState } from '../src/index.ts';
+import { posJson } from './export-traces.ts';
 
 const { values } = parseArgs({
   options: {
-    games: { type: 'string', default: '1000' },
-    depth: { type: 'string', default: '2' },
-    'random-turns': { type: 'string', default: '3' },
-    'turn-limit': { type: 'string', default: '200' },
+    depth: { type: 'string', default: '3' },
+    games: { type: 'string', default: '100' },
     seed: { type: 'string', default: '1' },
-    out: { type: 'string', default: 'train/teacher.jsonl.gz' },
+    'random-turns': { type: 'string', default: '2' },
+    'turn-limit': { type: 'string', default: '200' },
+    out: { type: 'string' },
   },
 });
-
-const games = Number(values.games);
 const depth = Number(values.depth);
+const games = Number(values.games);
+const seed = Number(values.seed);
 const randomTurns = Number(values['random-turns']);
-const rng = mulberry32(Number(values.seed));
+const out = values.out ?? `train/data/teacher-d${depth}-${seed}.jsonl.gz`;
+const rng = mulberry32(seed * 7_919 + 13);
 const lines: string[] = [];
-const started = Date.now();
+const start = performance.now();
 for (let g = 0; g < games; g++) {
-  const first = rng() < 0.5 ? 0 : 1;
-  const state = createGame({ turnLimit: Number(values['turn-limit']) }, first === 0 ? 'frost' : 'holly');
+  const state = createGame({ turnLimit: Number(values['turn-limit']) }, rng() < 0.5 ? 'frost' : 'holly');
   const core = coreFor(state.config);
   const agent = searchAgent({ depth, rng });
   let pos = fromState(core, state);
+  const first = posJson(pos);
   const moves: number[] = [];
-  let random = 0;
+  const searched: number[] = [];
   while (pos.phase !== 3) {
     const legal = legalCodes(core, pos);
-    let m: number;
-    if (pos.turnNumber < 2 * randomTurns) {
-      m = legal[Math.floor(rng() * legal.length)];
-      random++;
-    } else {
-      m = encodeMove(core, agent(toState(core, pos)));
-    }
-    pos = play(core, pos, m);
+    const random = pos.turnNumber < 2 * randomTurns;
+    const m = random ? legal[Math.floor(rng() * legal.length)] : encodeMove(core, agent(toState(core, pos)));
+    if (!random && legal.length > 1) searched.push(moves.length);
     moves.push(m);
+    pos = play(core, pos, m);
   }
-  lines.push(JSON.stringify({ first, moves, random }));
-  if ((g + 1) % 100 === 0) console.error(`${g + 1}/${games} games, ${((Date.now() - started) / 1000).toFixed(0)} s`);
+  lines.push(JSON.stringify({ start: first, moves, searched }));
 }
-writeFileSync(values.out!, gzipSync(lines.join('\n') + '\n'));
-console.log(`Wrote ${values.out}: ${games} games`);
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, gzipSync(lines.join('\n') + '\n'));
+console.log(`Wrote ${out}: ${games} games at depth ${depth} in ${((performance.now() - start) / 1000).toFixed(0)} s`);

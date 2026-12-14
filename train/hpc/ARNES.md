@@ -7,14 +7,15 @@ guides at https://doc.sling.si/navodila/.
 
 What runs where:
 - **The login node** (`hpc-login.arnes.si`): `train/hpc/arnes.sh` downloads
-  Node 22 and a PyTorch container image, then submits the job. These are the
+  Node 24 and a PyTorch container image, then submits the job. These are the
   only steps that need the internet.
 - **A GPU node** (partition `gpu`, one H100): `train/hpc/arnes.sbatch` does
   the work in four steps:
   1. It checks that the Python rules match the TypeScript ones.
-  2. It plays the teacher games.
-  3. It pre-trains, then trains by self-play.
-  4. It plays a final match against the computer players.
+  2. It plays 6,000 head-start games with the alpha-beta engine (depth 3).
+  3. It pre-trains on them, then trains by self-play (`python -m yule.run`
+     with `train/configs/arnes.json`).
+  4. It plays a final match against depth-3 alpha-beta and `timed:1000`.
 
 ## 1. Once: an account and SSH access
 
@@ -53,7 +54,6 @@ On the login node:
 ```sh
 git clone https://github.com/Lopeji/yule-jostle.git
 cd yule-jostle
-git checkout main-92rvxw      # the training code lives on this branch until it is merged
 ```
 
 ## 3. Train: one command
@@ -76,7 +76,8 @@ HOURS=2 bash train/hpc/arnes.sh pilot     # a 2-hour pilot run named "pilot"
 | `HOURS` | 24 | Training time. The `gpu` partition allows up to 4 days; the job asks for one extra hour for the setup steps and the final match. |
 | `CPUS` | 32 | Cores to ask for. Self-play uses `CPUS − 2` worker processes. |
 | `IMAGE` | `docker://pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime` | The container. |
-| `TEACHER_GAMES` / `TEACHER_DEPTH` | 4000 / 2 | Alpha-beta games for pre-training. |
+| `TEACHER_GAMES` | 6000 | Head-start games (depth 3) for pre-training. Played once per checkout, into `train/data/`. |
+| `CONFIG` | `arnes.json` | The run's settings: network size, simulations, games per iteration, evaluation. A file in `train/configs/`. |
 | `SBATCH_EXTRA` | — | Extra Slurm options, e.g. `"--reservation=<name>"` or `"--constraint=h100"`. |
 | `YULE_CACHE` | `~/.cache/yule-jostle` | Where Node, the image and pytest are kept. |
 
@@ -89,40 +90,43 @@ tail -f train/runs/arnes/log.jsonl            # one line per training round
 ```
 
 What to look for in `log.jsonl`:
-- **`"event": "round"` lines:** the losses (`loss_policy` and `loss_value`
-  should fall slowly), `turns` (average game length), `reasons` (how games
-  were won) and `firstPlayerScore`.
-- **`"event": "eval"` lines, every 10 rounds:**
-  - `vsBest` is the score against the best network so far. A network is
-    promoted at 55% or more.
-  - `vsYardstick` is the score against two-turn alpha-beta. It should reach
-    90%+ within the first hours.
+- **`"event": "iteration"` lines:** the losses (`policy` and `value` should
+  fall slowly), `turns_per_game`, `reasons` (how games were won),
+  `first_player_score` and the self-play speed.
+- **`"event": "eval"` lines, every 10 iterations:** the score against
+  two-turn alpha-beta (`minimax:2`) at 128 simulations. It should climb
+  towards 90%+ within the first hours.
 
 ## 5. Stop, resume, collect the results
 
 - **Stop:** `scancel <jobid>`.
 - **Resume:** run the same command again (`bash train/hpc/arnes.sh`, or with
-  the same run name). It carries on from `train/runs/<name>/latest.pt`. Runs
+  the same run name). It carries on from `train/runs/<name>/latest.pt`.
+  `HOURS` counts from each start, so a resumed run trains `HOURS` more. Runs
   longer than 4 days work the same way, one job after another.
 - **Results** are all in `train/runs/<name>/`:
-  - `best.pt`: the strongest network;
-  - `best-NNNN.pt`: each promoted network;
-  - `latest.pt`: the most recent state;
+  - `latest.pt`: the most recent network, with the optimiser state for resuming;
+  - `net-NNNNN.pt`: the network at each checkpoint (every 5 iterations);
   - `log.jsonl`: the training log;
-  - `final-eval.txt`: the last match against random play and alpha-beta.
+  - `final-eval.txt`: the final match against alpha-beta.
 
   Copy them to your computer with:
   ```sh
   scp -r <username>@hpc-login.arnes.si:yule-jostle/train/runs/arnes ./arnes-run
   ```
-  Leave out `replay.npz` (the replay buffer, a few hundred MB) unless you
-  want to resume elsewhere.
 - **Test a network** on the cluster (in a short GPU job):
   ```sh
   export APPTAINERENV_PREPEND_PATH=$HOME/.cache/yule-jostle/node/bin   # Node, for the alpha-beta players
   srun --partition=gpu --gpus=1 --cpus-per-task=4 --time=01:00:00 \
     apptainer exec --nv --pwd "$PWD/train" ~/.cache/yule-jostle/pytorch.sif \
-    python -m yule.evaluate runs/arnes/best.pt --vs minimax:2 minimax:3 --games 100 --sims 128
+    python -m yule.opponent --net runs/arnes/latest.pt --opponent minimax:3 --games 100 --simulations 128 --device cuda
+  ```
+- **Use it in the browser** (the master level and the coach): export it on
+  your own computer, with the repository's Python set up as in
+  `train/README.md`:
+  ```sh
+  cd train
+  python -m yule.export --net ../arnes-run/latest.pt --out ../models/arnes.ynet --fixtures ../test/fixtures/net-golden.json
   ```
 
 ## If something goes wrong
@@ -152,8 +156,9 @@ What to look for in `log.jsonl`:
 - **Tested off the cluster:**
   - `arnes.sh`: the Node download and its checksum check, and the `sbatch`
     options it builds. Apptainer and `sbatch` were stand-ins.
-  - The whole job script: on CPU, both with plain Python and through a
-    stand-in for `apptainer exec` that binds the folders.
+  - The whole job script, with a tiny config on CPU, through a stand-in for
+    `apptainer exec` that binds the folders: the rules check, the head-start
+    games, pre-training, self-play and the final match.
 - **Not tested yet:** a real Arnes login, the image pull, GPU access in the
   container, and the speed on an H100. The first run should be a short pilot
   (`HOURS=2`) to check them.

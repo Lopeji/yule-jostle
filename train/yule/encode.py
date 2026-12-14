@@ -44,6 +44,12 @@ class Encoder:
         self.piece_plane = np.array([[-1, 0, 1, 2, 3, 4, 5], [-1, 3, 4, 5, 0, 1, 2]], dtype=np.int64)
         self.window_squares = [np.array(w, dtype=np.int64) for w in core.windows]
         self.scale = plane_scale(core)
+        # Counter slots for planes 16-23, for each mover.
+        self.counter_slots = np.array([
+            [SUPPLY + me * 2, SUPPLY + me * 2 + 1, SUPPLY + (1 - me) * 2, SUPPLY + (1 - me) * 2 + 1,
+             IN_HAND + me, IN_HAND + 1 - me, CAPTURED + me, CAPTURED + 1 - me]
+            for me in (0, 1)
+        ], dtype=np.int64)
 
     def encode(self, pos: Pos, out: np.ndarray | None = None) -> np.ndarray:
         """uint8 planes [PLANES, size, size]."""
@@ -52,7 +58,7 @@ class Encoder:
         x = self.static.copy() if out is None else out.reshape(PLANES, n)
         if out is not None:
             x[...] = self.static
-        cells = np.frombuffer(bytes(pos.cells), dtype=np.uint8)
+        cells = np.frombuffer(pos.cells, dtype=np.uint8)
         board = cells[:n]
         occupied = np.nonzero(board)[0]
         x[self.piece_plane[pos.turn][board[occupied]], occupied] = 1
@@ -68,16 +74,7 @@ class Encoder:
                     x[15, self.window_squares[m - 4 * n]] = 1
                 else:
                     x[14, m - 3 * n] = 1
-        me, opp = pos.turn, 1 - pos.turn
-        counters = cells[n:].astype(np.int64)
-        x[16] = counters[SUPPLY + me * 2]
-        x[17] = counters[SUPPLY + me * 2 + 1]
-        x[18] = counters[SUPPLY + opp * 2]
-        x[19] = counters[SUPPLY + opp * 2 + 1]
-        x[20] = counters[IN_HAND + me]
-        x[21] = counters[IN_HAND + opp]
-        x[22] = counters[CAPTURED + me]
-        x[23] = counters[CAPTURED + opp]
+        x[16:24] = cells[n:][self.counter_slots[pos.turn]][:, None]
         x[24] = min(pos.turn_number // 2, 255)
         return x.reshape(PLANES, core.size, core.size)
 

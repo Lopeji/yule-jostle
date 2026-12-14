@@ -5,17 +5,21 @@
  */
 import { analyse, legalMoves, mulberry32, pick, searchAgent } from '../src/index.ts';
 import type { Analysis, GameState, Move, Rng } from '../src/index.ts';
-import type { Level } from './contracts.ts';
+import { networkMove, networkView } from '../src/net.ts';
+import type { Network } from '../src/net.ts';
+import type { Coaching, Level } from './contracts.ts';
 
 /** Main thread → worker. */
 export type EngineRequest =
   | { readonly type: 'analyse'; readonly id: number; readonly state: GameState; readonly timeMs: number }
+  | { readonly type: 'coach'; readonly id: number; readonly state: GameState; readonly timeMs: number }
   /** `seed` seeds the random tie-breaks (and easy's blunders), so each request is reproducible. */
   | { readonly type: 'bestMove'; readonly id: number; readonly state: GameState; readonly level: Level; readonly seed: number };
 
 /** Worker → main thread: the answer to request `id`. */
 export type EngineResponse =
   | { readonly type: 'analysis'; readonly id: number; readonly analysis: Analysis }
+  | { readonly type: 'coaching'; readonly id: number; readonly coaching: Coaching }
   | { readonly type: 'move'; readonly id: number; readonly move: Move }
   | { readonly type: 'error'; readonly id: number; readonly message: string };
 
@@ -31,14 +35,37 @@ export const EASY_RANDOM_CHANCE = 0.25;
 /** How long the hard computer may think. It searches deeper until half of this has passed. */
 export const HARD_TIME_MS = 2500;
 const HARD_DEPTH = 12;
+/** How long the master computer may think, and the most simulations it spends. */
+export const MASTER_TIME_MS = 3000;
+export const MASTER_SIMULATIONS = 128;
+/** The coach thinks for at most this many simulations (and for the time the page gives it). */
+export const COACH_SIMULATIONS = 128;
+
+/** The trained network for the master level, once the worker has loaded it (web/engine-worker.ts). */
+let network: Network | null = null;
+
+export function setNetwork(net: Network | null): void {
+  network = net;
+}
 
 /** Analyse a position for the eval bar, searching deeper until `timeMs` runs out. */
 export function analysePosition(state: GameState, timeMs: number = ANALYSIS_TIME_MS): Analysis {
   return analyse(state, { maxDepth: ANALYSIS_MAX_DEPTH, timeMs });
 }
 
-/** The computer's move at `level`. Throws if the game is over. `hardTimeMs` is for tests. */
-export function chooseMove(state: GameState, level: Level, rng: Rng, hardTimeMs: number = HARD_TIME_MS): Move {
+/** What the coach makes of a position. Throws where the network isn't loaded, or the game is over. */
+export function coachPosition(state: GameState, timeMs: number = ANALYSIS_TIME_MS): Coaching {
+  if (state.phase.kind === 'over') throw new RangeError('The game is over: there is nothing to coach');
+  if (!network) throw new RangeError('The coach needs the trained network, which is not loaded here');
+  return networkView(network, state, { simulations: COACH_SIMULATIONS, timeMs });
+}
+
+/**
+ * The computer's move at `level`. Throws if the game is over. `timeMs` (for
+ * tests) replaces hard's and master's thinking time. Without the network, or
+ * for rules it wasn't trained on, master plays as hard.
+ */
+export function chooseMove(state: GameState, level: Level, rng: Rng, timeMs?: number): Move {
   const moves = legalMoves(state);
   if (moves.length === 0) throw new RangeError('The game is over: there is no move to make');
   if (moves.length === 1) return moves[0];
@@ -48,7 +75,12 @@ export function chooseMove(state: GameState, level: Level, rng: Rng, hardTimeMs:
     case 'medium':
       return searchAgent({ depth: 2, rng })(state);
     case 'hard':
-      return searchAgent({ depth: HARD_DEPTH, timeMs: hardTimeMs, rng })(state);
+      return searchAgent({ depth: HARD_DEPTH, timeMs: timeMs ?? HARD_TIME_MS, rng })(state);
+    case 'master':
+      if (network?.supports(state.config)) {
+        return networkMove(network, state, { simulations: MASTER_SIMULATIONS, timeMs: timeMs ?? MASTER_TIME_MS });
+      }
+      return searchAgent({ depth: HARD_DEPTH, timeMs: timeMs ?? HARD_TIME_MS, rng })(state);
     default:
       throw new RangeError(`Unknown level "${String(level)}"`);
   }
@@ -61,6 +93,8 @@ export function handleRequest(request: EngineRequest): EngineResponse {
     switch (request.type) {
       case 'analyse':
         return { type: 'analysis', id, analysis: analysePosition(request.state, request.timeMs) };
+      case 'coach':
+        return { type: 'coaching', id, coaching: coachPosition(request.state, request.timeMs) };
       case 'bestMove':
         return { type: 'move', id, move: chooseMove(request.state, request.level, mulberry32(request.seed)) };
       default:

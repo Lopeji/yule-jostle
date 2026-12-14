@@ -1,48 +1,101 @@
-# Training a Yule Jostle network
+# Training a self-taught network
 
-A small AlphaZero-style network that learns the game by playing itself, with
-Gumbel search. The plan and the reasons behind it are in
-[docs/neural-network-plan.md](../docs/neural-network-plan.md).
+This folder trains a network to play Yule Jostle by playing itself, in the
+style of AlphaZero, so we can learn the game's strategy from it. The plan,
+costs and goals are in [docs/neural-network-plan.md](../docs/neural-network-plan.md).
 
-## Pieces
+## The pieces
 
 | File | What it does |
 | --- | --- |
-| `yule/game.py` | The rules, a copy of `src/core.ts`. `tests/test_traces.py` replays games recorded by the TypeScript core and requires identical results. |
-| `yule/symmetry.py` | The tree's 8 rotations and reflections, for positions, input planes and policies. |
-| `yule/encode.py` | A position as 25 input planes, from the mover's side. |
-| `yule/net.py` | Residual network (64 channels × 6 blocks, about 0.5 M parameters) with policy, value, win-type and turns-left heads. |
-| `yule/mcts.py` | Gumbel search, many games in lockstep so the network sees one batch per simulation. |
-| `yule/selfplay.py` | Self-play games and their training samples. |
-| `yule/learn.py` | Replay buffer (with symmetry augmentation) and the training step. |
-| `yule/pretrain.py` | Samples from alpha-beta games, for a head start. |
-| `yule/arena.py` | Matches between networks, random play and the TypeScript players. |
-| `yule/evaluate.py` | Plays a saved network against fixed opponents: `python -m yule.evaluate runs/x/best.pt --vs random greedy minimax:2`. |
-| `yule/train.py` | The whole run: pre-training, self-play rounds, checkpoints, evaluation. |
-| `runpod.sh` | Sets up a Runpod pod and starts a run in tmux. |
+| `yule/game.py` | The rules in Python, mirroring `src/core.ts`. The board tables come from `yule/standard.json`, which is exported from TypeScript. |
+| `yule/symmetry.py` | The tree's 8 rotations and reflections, as permutations of squares and of moves. |
+| `yule/encode.py` | A position as 25 planes over the 7×7 grid, from the mover's side. |
+| `yule/net.py` | A small residual network. It predicts a policy over all 280 move codes, the value, how the game will end, and the number of turns left. |
+| `yule/mcts.py` | Gumbel AlphaZero search, run in lockstep across many games so the network evaluates leaves in batches. |
+| `yule/selfplay.py` | Plays self-play games and keeps every searched position as a training sample. |
+| `yule/learn.py` | The replay buffer, the network as an evaluator, and the training step, which uses symmetry augmentation. |
+| `yule/teacher.py` | Turns head-start games from the alpha-beta engine into samples. |
+| `yule/opponent.py` | Plays the network against the TypeScript engine's players through `scripts/move-server.ts`. |
+| `yule/run.py` | The training loop: self-play, then train, checkpoint and evaluate, repeated. It resumes from its output folder. |
+| `yule/export.py` | Writes a network for the TypeScript engine (`models/*.ynet`): batch norms folded in, float16 weights. It also writes `test/fixtures/net-golden.json`, outputs and search results that `test/net.test.ts` checks `src/net.ts` against. |
 
-Two Node scripts feed it:
-- `scripts/teacher-games.ts` plays alpha-beta games for pre-training.
-- `scripts/bot-server.ts` lets Python play against `random`, `greedy`, `minimax:N` and `timed:MS`.
+## Checking the rules
 
-## Running it
+The Python rules are checked against the TypeScript ones: thousands of
+recorded games must replay identically, move for move. CI runs this on every
+push.
 
 ```sh
-pip install numpy torch pytest
-node scripts/export-traces.ts --games 1000          # from the repo root: games for the rules check
-(cd train && python -m pytest -q)
-
-node scripts/teacher-games.ts --games 2000 --depth 2 --out train/teacher.jsonl.gz
-cd train
-python -m yule.train --out runs/local --hours 0.5 --teacher teacher.jsonl.gz
+node scripts/export-traces.ts --games 5000     # writes train/traces.jsonl.gz
+cd train && python -m pytest -q
 ```
 
-The run writes `runs/<name>/log.jsonl`. It has one line per round with losses,
-game lengths, win types and the first player's score. Every `--eval-every`
-rounds there is an `eval` line with results against the best network so far and
-against the yardstick (`minimax:2` by default). Starting the same command again
-resumes from `runs/<name>/latest.pt`.
+Change the board tables (the layout, rows or levels) only in TypeScript, then
+re-export them:
 
-On a Runpod pod: `bash train/runpod.sh pilot` (see the script's header).
+```sh
+node scripts/export-traces.ts --tables         # writes train/yule/standard.json
+```
 
-On the Arnes cluster (SLING): `bash train/hpc/arnes.sh` on the login node. Every step, from getting an account to collecting the results, is in [hpc/ARNES.md](hpc/ARNES.md).
+## Running on a laptop
+
+You need Python 3.10+ with `numpy`, `torch` (the CPU build is enough) and
+`pytest`, and Node 22.18+.
+
+On Windows, keep the virtual environment on a short path such as
+`C:\venvs\yule`. PyTorch's DLLs fail to load from very long paths.
+
+```sh
+for s in 1 2 3 4; do node scripts/teacher-games.ts --depth 2 --games 150 --seed $s --out train/data/teacher-d2-$s.jsonl.gz & done; wait
+cd train
+python -m yule.run --config configs/smoke.json --out runs/smoke
+python -m yule.opponent --net runs/smoke/latest.pt --opponent greedy --games 40
+```
+
+`configs/smoke.json` uses a tiny network and a few minutes of play. It shows
+that everything runs, not how strong the network can get. A laptop CPU
+manages only a few hundred network evaluations a second, while a GPU manages
+hundreds of thousands.
+
+## Running on Runpod
+
+Use a pod with a GPU and many vCPUs: self-play is mostly CPU work.
+Everything is kept under `/workspace`. That is either the pod's own volume
+disk, which survives stopping the pod, or a network volume where the data
+centre offers one. Get the repository to `/workspace/yule-jostle` (see
+`runpod/setup.sh`), then run:
+
+```sh
+tmux new -s pilot
+bash /workspace/yule-jostle/train/runpod/pilot.sh
+```
+
+The pilot script:
+1. installs Node and checks the Python rules against fresh TypeScript traces;
+2. runs one quick iteration, to check the GPU workers, training and the
+   evaluation before spending real time;
+3. plays 6,000 head-start games at depth 3 on every core;
+4. pre-trains, then trains for 1.5 hours (`max_hours` in `configs/pilot.json`).
+
+The pod stops itself when the script ends, whether it succeeded or failed,
+and in any case after 3 hours of wall time (`MAX_HOURS`). After that only its
+disk keeps billing. The script refuses to start if the pod couldn't stop
+itself. Set `KEEP_POD=1` to run it anyway.
+
+A pod with no volume disk loses its files when it stops. For one, set
+`GRACE_MINUTES`: when the run ends, the script creates `$DATA/done` and waits
+that long for the results to be copied off (create `$DATA/collected` to say
+they have been) before stopping the pod. On a pod whose `nproc` shows the
+host's cores rather than its own, set `CORES` and `WORKERS` too.
+
+Everything goes to `/workspace/data`. The log in `runs/pilot/log.jsonl` has a
+line per iteration and per evaluation, including games per second and the
+score against `minimax:2`. Those numbers set the budget for the main run.
+
+## Running on the Arnes cluster (SLING)
+
+One command on the login node, `bash train/hpc/arnes.sh`, downloads what it
+needs and submits a GPU job that runs the rules check, the head-start games and
+the training (`configs/arnes.json`). Every step, from getting an account to
+collecting the results, is in [hpc/ARNES.md](hpc/ARNES.md).

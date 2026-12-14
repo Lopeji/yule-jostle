@@ -1,0 +1,22 @@
+{
+  "run": {
+    "iterations": 4,
+    "games_per_iteration": 24,
+    "steps_per_iteration": 40,
+    "buffer": 60000,
+    "workers": 3,
+    "concurrent_per_worker": 8,
+    "torch_threads": 4,
+    "checkpoint_every": 2,
+    "eval_every": 2,
+    "eval_games": 20,
+    "eval_opponent": "greedy",
+    "eval_simulations": 32,
+    "teacher": "data/teacher-d2-*.jsonl.gz",
+    "teacher_steps": 400
+  },
+  "net": { "channels": 32, "blocks": 2 },
+  "search": { "simulations": 16, "max_considered": 8 },
+  "selfplay": { "random_opening_share": 0.1 },
+  "train": { "batch": 256, "lr": 0.002 }
+}

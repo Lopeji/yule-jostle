@@ -59,7 +59,7 @@ def terminal_value(pos: Pos) -> float:
 
 
 class Node:
-    __slots__ = ("pos", "sign", "legal", "logits", "prior", "N", "W", "children", "value", "terminal")
+    __slots__ = ("pos", "sign", "legal", "logits", "prior", "N", "W", "total", "max_n", "children", "value", "terminal")
 
     def __init__(self, pos: Pos):
         self.pos = pos
@@ -71,6 +71,8 @@ class Node:
         self.prior: np.ndarray | None = None
         self.N: np.ndarray | None = None
         self.W: np.ndarray | None = None
+        self.total = 0  # visits through this node's moves
+        self.max_n = 0  # most visits to any one move
         self.children: list[Node | None] = []
 
     @property
@@ -89,30 +91,31 @@ class Node:
         self.children = [None] * len(legal)
         self.value = self.sign * float(value_mover)
 
-    def completed_q(self, cfg: SearchConfig) -> np.ndarray:
-        """sigma(completed q) from this node's mover's side: visited moves use their mean value, the rest a mixed estimate."""
-        N, W = self.N, self.W
-        visited = N > 0
-        q = np.zeros_like(W)
-        q[visited] = self.sign * W[visited] / N[visited]
-        total = N.sum()
+    def raw_completed_q(self) -> np.ndarray:
+        """q from this node's mover's side: visited moves use their mean value, the rest a mixed estimate."""
+        N = self.N
         v_hat = self.sign * self.value
-        if visited.any():
-            p = self.prior[visited]
-            weighted = (p * q[visited]).sum() / p.sum()
-            mixed = (v_hat + total * weighted) / (total + 1)
-        else:
-            mixed = v_hat
-        q[~visited] = mixed
-        lo, hi = q.min(), q.max()
-        q = (q - lo) / max(hi - lo, 1e-8)
-        return (cfg.c_visit + N.max()) * cfg.c_scale * q
+        if self.total == 0:
+            return np.full(N.shape, v_hat)
+        visited = N > 0
+        q = (self.sign * self.W) / np.maximum(N, 1)
+        pv = self.prior * visited
+        mixed = (v_hat + self.total * float(pv @ q) / float(pv.sum())) / (self.total + 1)
+        return np.where(visited, q, mixed)
+
+    def completed_q(self, cfg: SearchConfig) -> np.ndarray:
+        """sigma(completed q): rescaled to 0-1 across the moves, then weighted by how much the search has seen."""
+        q = self.raw_completed_q()
+        lo = q.min()
+        span = q.max() - lo
+        if span < 1e-8:
+            return np.zeros_like(q)
+        return (q - lo) * ((cfg.c_visit + self.max_n) * cfg.c_scale / span)
 
     def interior_action(self, cfg: SearchConfig) -> int:
         z = self.logits + self.completed_q(cfg)
         z = np.exp(z - z.max())
-        improved = z / z.sum()
-        return int(np.argmax(improved - self.N / (1 + self.N.sum())))
+        return int(np.argmax(z * (1 / z.sum()) - self.N * (1 / (1 + self.total))))
 
 
 @dataclass
@@ -132,34 +135,32 @@ class _Tree:
         self.gumbel = rng.gumbel(size=k) if cfg.gumbel else np.zeros(k)
         self.m = min(cfg.max_considered, k)
         self.table = considered_visits(self.m, cfg.simulations)
+        self.noisy_logits = self.gumbel + root.logits
 
     def root_action(self, sim: int) -> int:
         r = self.root
-        target = self.table[sim]
-        score = self.gumbel + r.logits + r.completed_q(self.cfg)
-        score = np.where(r.N == target, score, -np.inf)
-        if not np.isfinite(score).any():
-            score = self.gumbel + r.logits + r.completed_q(self.cfg)
+        score = self.noisy_logits + r.completed_q(self.cfg)
+        allowed = r.N == self.table[sim]
+        if allowed.any():
+            score = np.where(allowed, score, -np.inf)
         return int(np.argmax(score))
 
     def result(self) -> SearchResult:
         r = self.root
         sq = r.completed_q(self.cfg)
-        score = self.gumbel + r.logits + sq
-        score = np.where(r.N == r.N.max(), score, -np.inf)
+        score = np.where(r.N == r.max_n, self.noisy_logits + sq, -np.inf)
         a = int(np.argmax(score))
         z = r.logits + sq
         z = np.exp(z - z.max())
-        visited = r.N > 0
-        value = (r.sign * r.W[visited].sum() / r.N[visited].sum()) if visited.any() else r.sign * r.value
-        return SearchResult(int(r.legal[a]), r.legal, z / z.sum(), float(value), True)
+        improved = z / z.sum()
+        # The position's value after search: the improved policy's expected q.
+        value = float((improved * r.raw_completed_q()).sum())
+        return SearchResult(int(r.legal[a]), r.legal, improved, value, True)
 
 
 def search(core: Core, roots: Sequence[Pos], evaluate: Evaluator, cfg: SearchConfig,
            rng: np.random.Generator) -> list[SearchResult]:
     """Search each root position (none may be over). Positions with one legal move aren't searched."""
-    if any(p.phase == OVER for p in roots):
-        raise ValueError("search: a root position is already over")
     results: list[SearchResult | None] = [None] * len(roots)
     nodes = [Node(p) for p in roots]
     legal = [legal_codes(core, p) for p in roots]
@@ -208,5 +209,9 @@ def search(core: Core, roots: Sequence[Pos], evaluate: Evaluator, cfg: SearchCon
 
 def _backup(path: list[tuple[Node, int]], value_frost: float) -> None:
     for node, a in path:
-        node.N[a] += 1
+        n = node.N[a] + 1
+        node.N[a] = n
         node.W[a] += value_frost
+        node.total += 1
+        if n > node.max_n:
+            node.max_n = n

@@ -16,15 +16,16 @@ import {
 } from '../src/index.ts';
 import type { Analysis, GameState, Move, MoveResult, Placeable, Player } from '../src/index.ts';
 import { icon, installArt } from './art.ts';
-import { createBoardView, overlayHelpers } from './boardview.ts';
+import { CELL, createBoardView, overlayHelpers } from './boardview.ts';
 import type { BoardView } from './boardview.ts';
-import type { EvalBar, Level } from './contracts.ts';
+import type { Coaching, EvalBar, Level } from './contracts.ts';
 import { createEngine } from './engine-client.ts';
 import { createEvalBar } from './evalbar.ts';
 
 // --- Types and constants ------------------------------------------------------
 
-type Mode = 'computer' | 'two';
+/** Against the computer, two people on one screen, or watching two computers. */
+type Mode = 'computer' | 'two' | 'watch';
 
 interface Settings {
   mode: Mode;
@@ -33,7 +34,11 @@ interface Settings {
   /** Who moves first in a new game. */
   first: Player;
   level: Level;
+  /** Each computer's level when watching. */
+  levels: Record<Player, Level>;
   showBest: boolean;
+  /** Show the coach: the network's heat map of moves, and its chances in the eval bar. */
+  coach: boolean;
 }
 
 /** What the last placement did, for the faint "last move" marks. */
@@ -65,14 +70,34 @@ interface Hot {
 
 const STORAGE_KEY = 'yule-jostle/v1';
 const NAMES: Record<Player, string> = { frost: 'Frost', holly: 'Holly' };
-const DEFAULT_SETTINGS: Readonly<Settings> = { mode: 'computer', human: 'frost', first: 'frost', level: 'medium', showBest: false };
+const DEFAULT_SETTINGS: Readonly<Settings> = {
+  mode: 'computer',
+  human: 'frost',
+  first: 'frost',
+  level: 'medium',
+  levels: { frost: 'master', holly: 'hard' },
+  showBest: false,
+  coach: false,
+};
+const LEVEL_NAMES: Record<Level, string> = { easy: 'Easy', medium: 'Medium', hard: 'Hard', master: 'Master' };
 /** Pause before and between the computer's moves, so each one can be seen. */
 const COMPUTER_PAUSE = 300;
+/** The same when watching two computers, a little slower to follow. */
+const WATCH_PAUSE = 700;
+/** The coach shades squares with at least this share of its policy, and labels those with LABEL_SHARE. */
+const HEAT_SHARE = 0.02;
+const LABEL_SHARE = 0.05;
+const ENDINGS: Record<string, string> = {
+  parade: 'three snowmen in a row',
+  family: 'every snowman on the tree',
+  jingle: 'all the bells captured',
+  draw: 'a draw',
+};
 const ANALYSE_MS = 1500;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const isPlayer = (v: unknown): v is Player => v === 'frost' || v === 'holly';
-const isLevel = (v: unknown): v is Level => v === 'easy' || v === 'medium' || v === 'hard';
+const isLevel = (v: unknown): v is Level => v === 'easy' || v === 'medium' || v === 'hard' || v === 'master';
 
 function byId<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -100,7 +125,12 @@ let saved: Saved = { history, settings };
 let gen = 0;
 let thinking = false;
 let analysis: { state: GameState; result: Analysis } | null = null;
+let coaching: { state: GameState; result: Coaching } | null = null;
 let analysisToken = 0;
+/** Set when the coach fails here (no network, e.g. without workers); the eval bar then shows the search. */
+let coachBroken = false;
+/** Watching two computers: stopped until Resume. Not saved, and a reloaded page starts paused. */
+let paused = false;
 
 // UI state that is never saved.
 let selectedKind: Placeable = 'snowball';
@@ -125,7 +155,10 @@ hot?.snapshot?.(() => saved);
 
 const current = (): GameState => history[history.length - 1].state;
 const isOver = (s: GameState = current()) => s.phase.kind === 'over';
-const isComputer = (player: Player) => settings.mode === 'computer' && player !== settings.human;
+const isComputer = (player: Player) => settings.mode === 'watch' || (settings.mode === 'computer' && player !== settings.human);
+const levelOf = (player: Player): Level => (settings.mode === 'watch' ? settings.levels[player] : settings.level);
+const watchPaused = () => settings.mode === 'watch' && paused;
+const coachOn = () => settings.coach && !coachBroken;
 const canAct = () => !thinking && !isOver() && !isComputer(current().turn);
 const orientation = (): Player => (settings.mode === 'computer' ? settings.human : 'frost');
 const sizeOf = (s: GameState) => geometryFor(s.config).size;
@@ -171,12 +204,18 @@ function readStorage(): unknown {
 
 function parseSettings(raw: unknown): Settings {
   const s = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof Settings, unknown>>;
+  const levels = (s.levels && typeof s.levels === 'object' ? s.levels : {}) as Partial<Record<Player, unknown>>;
   return {
-    mode: s.mode === 'two' ? 'two' : 'computer',
+    mode: s.mode === 'two' || s.mode === 'watch' ? s.mode : 'computer',
     human: isPlayer(s.human) ? s.human : DEFAULT_SETTINGS.human,
     first: isPlayer(s.first) ? s.first : DEFAULT_SETTINGS.first,
     level: isLevel(s.level) ? s.level : DEFAULT_SETTINGS.level,
+    levels: {
+      frost: isLevel(levels.frost) ? levels.frost : DEFAULT_SETTINGS.levels.frost,
+      holly: isLevel(levels.holly) ? levels.holly : DEFAULT_SETTINGS.levels.holly,
+    },
     showBest: s.showBest === true,
+    coach: s.coach === true,
   };
 }
 
@@ -238,11 +277,17 @@ function requestAnalysis(): void {
   const s = current();
   const token = ++analysisToken;
   analysis = null;
+  coaching = null;
+  renderCoach();
   if (isOver(s)) {
     bar.update(finalAnalysis(s));
     return;
   }
   bar.update(null);
+  if (coachOn()) {
+    requestCoach(s, token);
+    return;
+  }
   let pending: Promise<Analysis | null>;
   try {
     pending = engine.analyse(s, { timeMs: ANALYSE_MS });
@@ -260,6 +305,40 @@ function requestAnalysis(): void {
       // Superseded or cancelled.
     },
   );
+}
+
+function requestCoach(s: GameState, token: number): void {
+  let pending: Promise<Coaching | null>;
+  try {
+    pending = engine.coach(s, { timeMs: ANALYSE_MS });
+  } catch {
+    coachFailed();
+    return;
+  }
+  pending.then(
+    (result) => {
+      if (!result || token !== analysisToken || s !== current()) return;
+      coaching = { state: s, result };
+      bar.coach(result);
+      renderCoach();
+      updateOverlay();
+    },
+    () => {
+      if (token === analysisToken) coachFailed();
+    },
+  );
+}
+
+function coachFailed(): void {
+  coachBroken = true;
+  setNotice('The coach could not start in this browser, so the bar shows the search instead.');
+  renderControls();
+  requestAnalysis();
+}
+
+/** The coaching for the position on the board, if it has arrived. */
+function currentCoaching(s: GameState = current()): Coaching | null {
+  return coachOn() && coaching && coaching.state === s ? coaching.result : null;
 }
 
 // --- Moves and game flow ------------------------------------------------------------
@@ -302,7 +381,7 @@ function humanMove(move: Move): void {
 
 function maybeRunComputer(): void {
   const s = current();
-  if (!thinking && !isOver(s) && isComputer(s.turn)) void runComputer();
+  if (!thinking && !watchPaused() && !isOver(s) && isComputer(s.turn)) void runComputer();
 }
 
 /** The computer may hang, place and choose in one turn, so keep going until it is the human's turn. */
@@ -311,14 +390,15 @@ async function runComputer(): Promise<void> {
   thinking = true;
   renderPanels();
   updateOverlay();
+  const pause = settings.mode === 'watch' ? WATCH_PAUSE : COMPUTER_PAUSE;
   try {
-    await sleep(COMPUTER_PAUSE);
+    await sleep(pause);
     while (myGen === gen) {
       const s = current();
-      if (isOver(s) || !isComputer(s.turn)) break;
+      if (isOver(s) || !isComputer(s.turn) || watchPaused()) break;
       let move: Move | null = null;
       try {
-        move = await engine.bestMove(s, settings.level);
+        move = await engine.bestMove(s, levelOf(s.turn));
       } catch {
         move = null;
       }
@@ -330,7 +410,7 @@ async function runComputer(): Promise<void> {
       if (!commit(move)) break;
       const next = current();
       if (isOver(next) || !isComputer(next.turn)) break;
-      await sleep(COMPUTER_PAUSE);
+      await sleep(pause);
     }
   } finally {
     if (myGen === gen) {
@@ -358,6 +438,7 @@ function interrupt(): void {
 
 function newGame(): void {
   interrupt();
+  paused = false;
   history = [freshEntry()];
   selectedKind = 'snowball';
   bar.setOrientation(orientation());
@@ -372,7 +453,7 @@ function newGame(): void {
 /** The history index to go back to: the human's previous decision point. */
 function undoTarget(): number | null {
   if (history.length < 2) return null;
-  if (settings.mode === 'two') return history.length - 2;
+  if (settings.mode !== 'computer') return history.length - 2;
   for (let i = history.length - 2; i >= 0; i--) {
     const s = history[i].state;
     if (!isOver(s) && s.turn === settings.human) return i;
@@ -384,6 +465,8 @@ function undo(): void {
   const target = undoTarget();
   if (target === null) return;
   interrupt();
+  // Watching: step back one move and stay there.
+  paused = true;
   history = history.slice(0, target + 1);
   selectedKind = availableKind(current(), 'snowball');
   view.setState(current());
@@ -392,6 +475,24 @@ function undo(): void {
   save();
   requestAnalysis();
   maybeRunComputer();
+}
+
+/** Watching: stop after (or instead of) the move being thought about, or carry on. */
+function togglePause(): void {
+  if (settings.mode !== 'watch') return;
+  if (paused) {
+    paused = false;
+    renderPanels();
+    maybeRunComputer();
+    return;
+  }
+  paused = true;
+  if (thinking) {
+    interrupt();
+    requestAnalysis();
+  }
+  renderPanels();
+  updateOverlay();
 }
 
 function switchSides(): void {
@@ -637,6 +738,87 @@ function bestMarkup(s: GameState, best: Move): { under: string; over: string } {
   }
 }
 
+/** A move in a few words, for the coach's list. */
+function shortMove(move: Move): string {
+  switch (move.type) {
+    case 'hang':
+      return `bell on ${sq(move.at)}`;
+    case 'place':
+      return `${move.kind} on ${sq(move.at)}`;
+    case 'build':
+      return `build ${lineName(move.line)}`;
+    case 'gather':
+      return `gather ${sq(move.at)}`;
+  }
+}
+
+/**
+ * The coach's heat map: each square shaded by the share of the network's
+ * policy for moves there (both kinds of piece together), the most liked
+ * outlined, and the bigger shares labelled. Rows to build get bands.
+ */
+function coachMarkup(c: Coaching): { under: string; over: string } {
+  const h = helpers;
+  const top = c.moves[0]?.share ?? 1;
+  const shade = (share: number) => (0.12 + 0.68 * Math.pow(Math.min(share / top, 1), 0.7)).toFixed(2);
+  const pct = (share: number) => `${Math.round(100 * share)}%`;
+  const label = (x: number, y: number, share: number, anchor = 'end') =>
+    `<text class="heat-label" x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="${anchor}">${pct(share)}</text>`;
+  let under = '';
+  let over = '';
+  const squares = new Map<number, number>();
+  for (const { move, share } of c.moves) {
+    if (move.type !== 'build') {
+      squares.set(move.at, (squares.get(move.at) ?? 0) + share);
+      continue;
+    }
+    if (share < HEAT_SHARE) continue;
+    under += `<g opacity="${shade(share)}">${h.band(move.line, 'heat-band')}</g>`;
+    if (share >= LABEL_SHARE) {
+      const ends = [...move.line].sort((a, b) => a - b);
+      const a = h.at(ends[0]);
+      const b = h.at(ends[ends.length - 1]);
+      over += label((a.x + b.x) / 2, (a.y + b.y) / 2 + 8, share, 'middle');
+    }
+  }
+  for (const [at, share] of squares) {
+    if (share < HEAT_SHARE) continue;
+    under += `<g opacity="${shade(share)}">${h.square(at, 'heat-cell')}</g>`;
+    if (share >= LABEL_SHARE) {
+      const p = h.at(at);
+      over += label(p.x + CELL / 2 - 10, p.y + CELL / 2 - 12, share);
+    }
+  }
+  const best = c.moves[0]?.move;
+  if (best && best.type === 'build') over += h.outline(best.line, 'heat-top', 46);
+  else if (best) over += h.square(best.at, 'heat-top');
+  return { under, over };
+}
+
+/** The coach's summary under the board: the chances, the likely ending, and the moves it likes. */
+function renderCoach(): void {
+  const box = byId('coach');
+  const s = current();
+  box.hidden = !coachOn() || isOver(s);
+  if (box.hidden) return;
+  const c = currentCoaching(s);
+  const odds = byId('coach-odds');
+  const moves = byId('coach-moves');
+  if (!c) {
+    odds.textContent = 'The coach is thinking…';
+    moves.textContent = '';
+    return;
+  }
+  const pct = (p: number) => `${Math.round(100 * p)}%`;
+  const [ending, chance] = Object.entries(c.endings).sort((a, b) => b[1] - a[1])[0] ?? ['draw', 0];
+  const turns = Math.max(1, Math.round(c.turnsLeft));
+  odds.innerHTML =
+    `<b class="frost">Frost ${pct(c.chances.frost)}</b> · <b class="holly">Holly ${pct(c.chances.holly)}</b> · draw ${pct(c.chances.draw)}. ` +
+    escapeHtml(`Most likely ending: ${ENDINGS[ending] ?? ending} (${pct(chance)}), in about ${plural(turns, 'turn', 'turns')}.`);
+  const liked = c.moves.filter((m, i) => i < 3 && (i === 0 || m.share >= LABEL_SHARE));
+  moves.textContent = `${NAMES[c.player]} should play: ${liked.map((m) => `${shortMove(m.move)} ${pct(m.share)}`).join(', ')}.`;
+}
+
 function describeBest(s: GameState, best: Move): string {
   const text = formatMove(best, sizeOf(s));
   switch (best.type) {
@@ -668,6 +850,13 @@ function updateOverlay(): void {
     }
     under += h.square(marks.at, 'mark-last');
     break;
+  }
+
+  const coached = currentCoaching(s);
+  if (coached && !isOver(s)) {
+    const heat = coachMarkup(coached);
+    under += heat.under;
+    over += heat.over;
   }
 
   if (s.phase.kind === 'over' && s.phase.winner && s.phase.reason === 'parade') {
@@ -710,11 +899,12 @@ function updateOverlay(): void {
         previewText = `Gather the piece on ${sq(active.at)}: a snowman back to your supply.`;
       }
     }
-    if (settings.showBest && analysis && analysis.state === s && analysis.result.best) {
-      const best = bestMarkup(s, analysis.result.best);
+    const suggested = coached ? (coached.moves[0]?.move ?? null) : analysis && analysis.state === s ? analysis.result.best : null;
+    if (settings.showBest && suggested) {
+      const best = bestMarkup(s, suggested);
       under += best.under;
       over += best.over;
-      if (!previewText) previewText = describeBest(s, analysis.result.best);
+      if (!previewText) previewText = describeBest(s, suggested);
     }
   }
 
@@ -775,6 +965,10 @@ function renderPreviewLine(): void {
 function statusParts(s: GameState): { player: Player | null; text: string } {
   if (s.phase.kind === 'over') return { player: s.phase.winner, text: resultText(s) };
   const who = NAMES[s.turn];
+  if (settings.mode === 'watch') {
+    const name = `${who} (${LEVEL_NAMES[levelOf(s.turn)]})`;
+    return { player: s.turn, text: thinking ? `${name} is thinking…` : paused ? `${name} to move · paused` : `${name} to move` };
+  }
   if (isComputer(s.turn)) {
     return { player: s.turn, text: thinking ? `Computer (${who}) is thinking…` : `${who} (computer) to move` };
   }
@@ -820,8 +1014,8 @@ function renderActions(): void {
   renderChoices(humanTurn ? s : null);
 
   byId('thinking').hidden = !thinking;
-  if (thinking) byId('thinking-text').textContent = 'Computer is thinking…';
-  byId('resume-box').hidden = thinking || isOver(s) || !isComputer(s.turn);
+  if (thinking) byId('thinking-text').textContent = settings.mode === 'watch' ? `${NAMES[s.turn]} is thinking…` : 'Computer is thinking…';
+  byId('resume-box').hidden = thinking || isOver(s) || !isComputer(s.turn) || settings.mode === 'watch';
 
   const result = byId('result');
   result.hidden = !isOver(s);
@@ -883,7 +1077,14 @@ function renderPlayers(): void {
   byId('players').innerHTML = (['frost', 'holly'] as const)
     .map((p) => {
       const st = s.players[p];
-      const role = settings.mode === 'computer' ? (p === settings.human ? 'You' : 'Computer') : '';
+      const role =
+        settings.mode === 'watch'
+          ? LEVEL_NAMES[settings.levels[p]]
+          : settings.mode === 'computer'
+            ? p === settings.human
+              ? 'You'
+              : 'Computer'
+            : '';
       const toMove = !isOver(s) && s.turn === p;
       const total = s.config.bells;
       const hand = st.bells > 0 ? Array.from({ length: st.bells }, () => icon('bell', p, 24)).join('') : '<span class="none">none</span>';
@@ -937,9 +1138,18 @@ function renderControls(): void {
   const swap = byId<HTMLButtonElement>('swap');
   swap.hidden = settings.mode !== 'computer';
   swap.disabled = isOver();
+  const pause = byId<HTMLButtonElement>('pause');
+  pause.hidden = settings.mode !== 'watch';
+  pause.disabled = isOver();
+  pause.setAttribute('aria-pressed', String(paused));
+  pause.textContent = paused ? 'Resume' : 'Pause';
   const best = byId<HTMLButtonElement>('best');
   best.setAttribute('aria-pressed', String(settings.showBest));
   best.textContent = settings.showBest ? 'Hide best move' : 'Show best move';
+  const coach = byId<HTMLButtonElement>('coach-toggle');
+  coach.setAttribute('aria-pressed', String(coachOn()));
+  coach.disabled = coachBroken;
+  coach.textContent = coachOn() ? 'Hide coach' : 'Show coach';
   document.body.classList.toggle('is-thinking', thinking);
   document.body.classList.toggle('can-act', canAct());
 }
@@ -950,6 +1160,7 @@ function renderPanels(): void {
   renderPlayers();
   renderLog();
   renderControls();
+  renderCoach();
 }
 
 // --- Picker and setup -----------------------------------------------------------------
@@ -973,14 +1184,21 @@ function syncForm(): void {
   set('side', settings.human);
   set('first', settings.first);
   set('level', settings.level);
+  set('level-frost', settings.levels.frost);
+  set('level-holly', settings.levels.holly);
   syncFormEnabled();
 }
 
 function syncFormEnabled(): void {
   const form = byId<HTMLFormElement>('setup');
-  const two = form.querySelector<HTMLInputElement>('input[name="mode"][value="two"]')?.checked ?? false;
-  byId<HTMLFieldSetElement>('fs-side').disabled = two;
-  byId<HTMLFieldSetElement>('fs-level').disabled = two;
+  const mode = form.querySelector<HTMLInputElement>('input[name="mode"]:checked')?.value;
+  const watch = mode === 'watch';
+  byId<HTMLFieldSetElement>('fs-side').disabled = mode === 'two';
+  byId<HTMLFieldSetElement>('fs-level').disabled = mode === 'two';
+  byId('fs-side').hidden = watch;
+  byId('fs-level').hidden = watch;
+  byId('fs-level-frost').hidden = !watch;
+  byId('fs-level-holly').hidden = !watch;
 }
 
 function wireControls(): void {
@@ -995,6 +1213,14 @@ function wireControls(): void {
     else newGame();
   });
   byId('resume').addEventListener('click', maybeRunComputer);
+  byId('pause').addEventListener('click', togglePause);
+  byId('coach-toggle').addEventListener('click', () => {
+    settings = { ...settings, coach: !settings.coach };
+    renderControls();
+    save();
+    requestAnalysis();
+    updateOverlay();
+  });
   byId('best').addEventListener('click', () => {
     settings = { ...settings, showBest: !settings.showBest };
     renderControls();
@@ -1007,12 +1233,19 @@ function wireControls(): void {
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const data = new FormData(form);
+    const mode = data.get('mode');
+    const level = (name: string, fallback: Level): Level => {
+      const v = data.get(name);
+      return isLevel(v) ? v : fallback;
+    };
     settings = {
-      mode: data.get('mode') === 'two' ? 'two' : 'computer',
+      mode: mode === 'two' || mode === 'watch' ? mode : 'computer',
       human: isPlayer(data.get('side')) ? (data.get('side') as Player) : settings.human,
       first: isPlayer(data.get('first')) ? (data.get('first') as Player) : settings.first,
-      level: isLevel(data.get('level')) ? (data.get('level') as Level) : settings.level,
+      level: level('level', settings.level),
+      levels: { frost: level('level-frost', settings.levels.frost), holly: level('level-holly', settings.levels.holly) },
       showBest: settings.showBest,
+      coach: settings.coach,
     };
     newGame();
     byId('board').focus({ preventScroll: true });
@@ -1042,6 +1275,8 @@ function start(data: unknown): void {
   settings = restored ? restored.settings : { ...DEFAULT_SETTINGS };
   history = restored ? restored.history : [freshEntry()];
   saved = { history, settings };
+  // A watched game picks up where it was only when asked to.
+  paused = settings.mode === 'watch';
 
   const svg = byId('board') as unknown as SVGSVGElement;
   view = createBoardView(svg, current());

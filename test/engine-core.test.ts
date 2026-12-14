@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import { applyMove, createGame, fromDiagram, legalMoves, mulberry32 } from '../src/index.ts';
 import type { GameState, Move } from '../src/index.ts';
 import type { Level } from '../web/contracts.ts';
 import { createEngine } from '../web/engine-client.ts';
-import { chooseMove, handleRequest } from '../web/engine-core.ts';
+import { chooseMove, coachPosition, handleRequest, setNetwork } from '../web/engine-core.ts';
+import { loadNetwork } from '../src/net.ts';
 import type { EngineRequest, WorkerMessage } from '../web/engine-core.ts';
 import { place } from './helpers.ts';
 
@@ -22,7 +24,8 @@ function tree(rows: Record<number, string>): string[] {
   return EMPTY.map((row, i) => rows[i] ?? row);
 }
 
-const LEVELS: readonly Level[] = ['easy', 'medium', 'hard'];
+// Master without the network plays as hard; with it, see 'master plays the trained network'.
+const LEVELS: readonly Level[] = ['easy', 'medium', 'hard', 'master'];
 
 function positions(): Record<string, GameState> {
   const fresh = createGame();
@@ -74,6 +77,55 @@ describe('engine core', () => {
     if (response.type !== 'move') return;
     const after = applyMove(state, response.move).state;
     assert.equal(after.phase.kind === 'over' && after.phase.winner, 'frost');
+  });
+
+  test('master plays the trained network, and takes a win this turn', () => {
+    setNetwork(loadNetwork(readFileSync(new URL('../models/pilot-2026-12-14.ynet', import.meta.url))));
+    try {
+      for (const [name, state] of Object.entries(positions())) {
+        assert.doesNotThrow(() => assertLegal(state, chooseMove(state, 'master', mulberry32(1), 300)), name);
+      }
+      const state = winThisTurn();
+      const after = applyMove(state, chooseMove(state, 'master', mulberry32(1), 300)).state;
+      assert.equal(after.phase.kind === 'over' && after.phase.winner, 'frost');
+      // Rules the network wasn't trained on: master plays as hard.
+      const variant = createGame({ lineLength: 4 });
+      assertLegal(variant, chooseMove(variant, 'master', mulberry32(1), 100));
+    } finally {
+      setNetwork(null);
+    }
+  });
+
+  test('the coach rates every legal move, and its chances add up', () => {
+    setNetwork(loadNetwork(readFileSync(new URL('../models/pilot-2026-12-14.ynet', import.meta.url))));
+    try {
+      for (const [name, state] of Object.entries(positions())) {
+        const c = coachPosition(state, 200);
+        assert.equal(c.player, state.turn, name);
+        assert.equal(c.moves.length, legalMoves(state).length, name);
+        for (const { move } of c.moves) assertLegal(state, move);
+        const total = c.moves.reduce((sum, m) => sum + m.share, 0);
+        assert.ok(Math.abs(total - 1) < 1e-6, `${name}: shares add up to ${total}`);
+        assert.ok(c.moves.every((m, i) => i === 0 || m.share <= c.moves[i - 1].share), `${name}: best first`);
+        const { frost, holly, draw } = c.chances;
+        assert.ok(Math.abs(frost + holly + draw - 1) < 1e-9 && Math.min(frost, holly, draw) >= 0, name);
+        assert.ok(c.turnsLeft > 0 && c.simulations >= 16, name);
+      }
+      // A win this turn: the coach likes the winning move best and gives Frost the game.
+      const state = winThisTurn();
+      const c = coachPosition(state, 200);
+      const after = applyMove(state, c.moves[0].move).state;
+      assert.equal(after.phase.kind === 'over' && after.phase.winner, 'frost');
+      assert.ok(c.chances.frost > 0.8, `Frost's chance ${c.chances.frost}`);
+    } finally {
+      setNetwork(null);
+    }
+  });
+
+  test('without the network, the coach answers with an error', () => {
+    const response = handleRequest({ type: 'coach', id: 9, state: createGame(), timeMs: 100 });
+    assert.equal(response.type, 'error');
+    assert.equal(response.id, 9);
   });
 
   test('the same seed picks the same move', () => {
@@ -214,6 +266,19 @@ describe('engine client', () => {
     assert.equal(pending.settled(), false);
     fresh.answer();
     assert.equal((await second)?.best?.type, 'hang');
+  });
+
+  test('the coach shares the analysis worker: each supersedes the other', async () => {
+    const engine = createEngine();
+    const state = positions()['a mid-game placement'];
+    const analysis = engine.analyse(state, { timeMs: 20 });
+    const coach = engine.coach(state, { timeMs: 20 });
+    assert.equal(await analysis, null);
+    assert.equal(FakeWorker.instances.length, 2);
+    assert.equal(FakeWorker.instances[1].inbox[0].type, 'coach');
+    // No network in this test: the coach's error rejects its promise.
+    FakeWorker.instances[1].answer();
+    await assert.rejects(coach, /trained network/);
   });
 
   test('an idle worker is reused', async () => {

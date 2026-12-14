@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
+
 SNOWBALL, SNOWMAN, BELL = 0, 1, 2
 HANG, PLACE, CHOOSE, OVER = 0, 1, 2, 3
 REASONS = ("parade", "family", "jingle", "turnLimit", "snowedIn")
@@ -58,6 +60,7 @@ class Core:
         self.windows: tuple[tuple[int, ...], ...] = tuple(
             tuple(flat[w * L : (w + 1) * L]) for w in range(self.window_count)
         )
+        self.window_array = np.array(self.windows, dtype=np.int64).reshape(self.window_count, L)
         self.hang_levels: tuple[tuple[int, ...], ...] = tuple(tuple(level) for level in t["hangLevels"])
         self.move_count: int = t["moveCount"]
         self.bells: int = self.config["bells"]
@@ -224,31 +227,16 @@ def _end_of_placement(core: Core, pos: Pos) -> None:
         return _win(pos, me, JINGLE)
     ball = code(me, SNOWBALL)
     man = code(me, SNOWMAN)
+    board = np.frombuffer(cells, dtype=np.uint8, count=n)
+    lines = board[core.window_array]
+    is_man = lines == man
+    full = (is_man | (lines == ball)).all(axis=1)
     rows: list[int] = []
-    parade = False
-    for w, window in enumerate(core.windows):
-        mine = True
-        has_ball = False
-        for s in window:
-            c = cells[s]
-            if c == ball:
-                has_ball = True
-            elif c != man:
-                mine = False
-                break
-        if not mine:
-            continue
-        if not has_ball:
-            parade = True
-            break
-        rows.append(4 * n + w)
-    if parade:
-        return _win(pos, me, PARADE)
-    men = 0
-    for s in core.squares:
-        if cells[s] == man:
-            men += 1
-    if men >= core.pieces:
+    if full.any():
+        if (full & is_man.all(axis=1)).any():
+            return _win(pos, me, PARADE)
+        rows = [4 * n + int(w) for w in np.flatnonzero(full)]
+    if int(np.count_nonzero(board == man)) >= core.pieces:
         return _win(pos, me, FAMILY)
     if bells and cells[n + CAPTURED + opp] >= core.bells:
         return _win(pos, opp, JINGLE)

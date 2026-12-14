@@ -5,7 +5,7 @@
 #   HOURS=4 bash train/hpc/arnes.sh test    # a short run named "test"
 #
 # The steps are in train/hpc/ARNES.md. This script:
-#   1. downloads Node 22 into ~/.cache/yule-jostle (no root needed);
+#   1. downloads Node 24 into ~/.cache/yule-jostle (no root needed);
 #   2. pulls a PyTorch container image and installs pytest beside it;
 #   3. submits train/hpc/arnes.sbatch to the gpu partition.
 # Everything that needs the internet happens here, on the login node, so the
@@ -16,7 +16,8 @@
 #   HOURS      training time, default 24 (the gpu partition allows up to 4 days)
 #   CPUS       CPU cores to ask for, default 32 (self-play workers = CPUS - 2)
 #   IMAGE      container image, default docker://pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime
-#   TEACHER_GAMES, TEACHER_DEPTH   pre-training games, default 4000 at depth 2
+#   TEACHER_GAMES  head-start games from the alpha-beta engine, default 6000 (depth 3)
+#   CONFIG     the run's settings, a file in train/configs, default arnes.json
 #   SBATCH_EXTRA   extra sbatch options, e.g. "--reservation=xyz" or "--constraint=h100"
 set -euo pipefail
 
@@ -30,10 +31,10 @@ mkdir -p "$CACHE"
 
 say() { printf '\n== %s\n' "$*"; }
 
-# 1. Node 22 (the TypeScript players and the teacher games run on it).
-if ! "$CACHE/node/bin/node" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=18)?0:1)' 2>/dev/null; then
-  say "Downloading Node 22"
-  BASE=https://nodejs.org/dist/latest-v22.x
+# 1. Node 24 (the TypeScript players and the head-start games run on it).
+if ! "$CACHE/node/bin/node" -e 'process.exit(+process.versions.node.split(".")[0]>=24?0:1)' 2>/dev/null; then
+  say "Downloading Node 24"
+  BASE=https://nodejs.org/dist/latest-v24.x
   SUMS=$(curl -fsSL "$BASE/SHASUMS256.txt")
   FILE=$(printf '%s\n' "$SUMS" | awk '/linux-x64\.tar\.xz$/ {print $2}')
   curl -fsSL -o "$CACHE/$FILE" "$BASE/$FILE"
@@ -65,7 +66,7 @@ JOB=$(sbatch --parsable \
   --job-name="yule-$RUN" --partition=gpu --gpus=1 --nodes=1 --ntasks=1 \
   --cpus-per-task="$CPUS" --mem=64G --time="$MINUTES" \
   --output="$ROOT/train/runs/$RUN-%j.out" \
-  --export=ALL,RUN="$RUN",HOURS="$HOURS",YULE_CACHE="$CACHE",ROOT="$ROOT",TEACHER_GAMES="${TEACHER_GAMES:-4000}",TEACHER_DEPTH="${TEACHER_DEPTH:-2}" \
+  --export=ALL,RUN="$RUN",HOURS="$HOURS",YULE_CACHE="$CACHE",ROOT="$ROOT",TEACHER_GAMES="${TEACHER_GAMES:-6000}",CONFIG="${CONFIG:-arnes.json}" \
   ${SBATCH_EXTRA:-} "$ROOT/train/hpc/arnes.sbatch")
 
 cat <<EOF

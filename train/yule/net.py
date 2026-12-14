@@ -70,7 +70,7 @@ class Net(nn.Module):
         h = self.tower(self.stem(x))
         p = self.policy(h).flatten(2)  # [B, 5, n]
         builds = p[:, 4][:, self.windows].mean(-1)  # [B, windows]
-        logits = torch.cat([p[:, :4].flatten(1), builds], dim=1)
+        logits = torch.concat([p[:, :4].flatten(1), builds], dim=1)
         t = self.value_trunk(h)
         return logits, torch.tanh(self.value(t)).squeeze(-1), self.outcome(t), F.softplus(self.turns_left(t)).squeeze(-1)
 

@@ -46,7 +46,7 @@ export function tables(core: Core) {
   };
 }
 
-const posJson = (pos: Pos) => ({
+export const posJson = (pos: Pos) => ({
   cells: Array.from(pos.cells),
   turn: pos.turn,
   turnNumber: pos.turnNumber,
