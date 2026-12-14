@@ -333,6 +333,50 @@ fewer than 10 games/s:
 
 ---
 
+## Pilot results (2026-12-14)
+
+The RTX 3090 had sold out, so the pilot ran on an RTX PRO 4500 pod in
+EU-CZ-1 at $0.72 an hour, with no volume disk. The pod had 32 vCPUs but a
+CPU quota of about 27, and `nproc` showed the host's 256 cores. It used 24
+self-play workers and 27 processes for the head-start games.
+
+| Step | Time |
+| --- | --- |
+| Setup and the rules check (10 of 10 passed) | under 1 minute |
+| Quick check round | about 1 minute |
+| 6,021 head-start games at depth 3 | 8 minutes |
+| Pre-training (3,000 steps on 272,249 positions) | 1 minute |
+| Self-play and training: 115 rounds, 44,160 games, 2.58 million positions | 1.5 hours |
+| Final tests and pushing the results | 4 minutes |
+
+**Speed:** about 11 self-play games a second on average (5–13 per round).
+The GPU was only about 5% busy: the Python search on the CPU is the limit,
+as expected. Training took 6% of the time.
+
+**Strength**, all at 128 simulations a move with 2 random opening turns:
+
+| After | Opponent | Won | Drawn | Lost | Elo |
+| --- | --- | --- | --- | --- | --- |
+| Pre-training only | depth-2 search | 36 | 0 | 4 | +382 ± 255 |
+| Rounds 5–115 (23 checks) | depth-2 search | 37–40 | 0–2 | 0–3 | saturated |
+| The final network | depth-4 search | 34 | 1 | 5 | +319 ± 202 |
+| The final network | `timed:1000` | 36 | 0 | 4 | +382 ± 255 |
+
+The main run's target (beat `timed:1000` by a clear margin) is already met.
+The next yardstick needs to be stronger: longer time per move, or the
+network against an earlier version of itself.
+
+**What self-play shows so far:**
+- Games end in a parade about 60% of the time and in bells about 37%; a
+  full family is rare (3%).
+- The first player scores 0.51–0.53, so the game is close to fair.
+- Games got longer as the network improved, from 37 turns early on to about
+  48–52.
+- The policy's entropy halved (1.23 to 0.67): it became much surer of its
+  moves.
+
+**Cost:** about 1 hour 50 minutes of pod time, roughly $1.30.
+
 ## Milestones
 
 | # | What | Where | Done when |
@@ -340,8 +384,8 @@ fewer than 10 games/s:
 | 0 | Fast verified rules, search, arena, tuned evaluation | Laptop | ✅ Done (this change) |
 | 1 | Python rules port with trace tests and symmetry tables | Laptop | ✅ 5,000 games (195,479 moves) replay identically; CI replays 1,000 on every push |
 | 2 | Network, Gumbel search, self-play and trainer, smoke-tested | Laptop CPU | Built, and the whole loop runs. A 7-minute CPU run with a tiny network drew 10–10 with greedy after pre-training. It then won 15–5 in two 20-game checks after self-play. That is too few games to call it learning, and the planned 30-minute test hasn't been run. |
-| 3 | Head-start games and pre-training | Pod | Built and tried on the laptop with 600 depth-2 games (10–10 against greedy after pre-training). On the pod: the pre-trained network at 128 simulations beats depth-2 search |
-| 4 | Pilot on Runpod | RTX 3090 pod | Measured games/hour and $/hour; the cost table updated with them |
+| 3 | Head-start games and pre-training | Pod | ✅ 6,021 depth-3 games in 8 minutes on 27 cores; one minute of pre-training, then 36–4 against depth-2 search |
+| 4 | Pilot on Runpod | RTX PRO 4500 pod | ✅ See "Pilot results" below. The final network beat depth-4 search 34–5 (1 draw) and `timed:1000` 36–4 |
 | 5 | Main run | RTX 3090 pod | The stop rule fires; the final network beats `timed:1000` by a clear margin |
 | 6 | Strategy reports | Pod + laptop | The seven analyses above written up in `docs/strategy/` |
 | 7 | In the browser: master level and coach overlay | Laptop | The network runs in the worker in about 10 ms a position; the page stays responsive |
