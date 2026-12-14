@@ -140,12 +140,15 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--iterations", type=int, help="override run.iterations")
     ap.add_argument("--hours", type=float, help="override run.max_hours")
     ap.add_argument("--no-teacher", action="store_true", help="skip pre-training on head-start games")
+    ap.add_argument("--workers", type=int, help="override run.workers")
     args = ap.parse_args(argv)
     cfg = Config.load(args.config)
     if args.iterations is not None:
         cfg.run.iterations = args.iterations
     if args.hours is not None:
         cfg.run.max_hours = args.hours
+    if args.workers is not None:
+        cfg.run.workers = args.workers
     if args.no_teacher:
         cfg.run.teacher = ""
     r = cfg.run

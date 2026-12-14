@@ -82,6 +82,12 @@ and in any case after 3 hours of wall time (`MAX_HOURS`). After that only its
 disk keeps billing. The script refuses to start if the pod couldn't stop
 itself. Set `KEEP_POD=1` to run it anyway.
 
+A pod with no volume disk loses its files when it stops. For one, set
+`GRACE_MINUTES`: when the run ends, the script creates `$DATA/done` and waits
+that long for the results to be copied off (create `$DATA/collected` to say
+they have been) before stopping the pod. On a pod whose `nproc` shows the
+host's cores rather than its own, set `CORES` and `WORKERS` too.
+
 Everything goes to `/workspace/data`. The log in `runs/pilot/log.jsonl` has a
 line per iteration and per evaluation, including games per second and the
 score against `minimax:2`. Those numbers set the budget for the main run.
