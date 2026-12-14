@@ -9,7 +9,7 @@
  */
 import { ANALYSIS_TIME_MS, handleRequest } from './engine-core.ts';
 import type { EngineRequest, EngineResponse, WorkerMessage } from './engine-core.ts';
-import type { Analysis, EngineClient } from './contracts.ts';
+import type { Analysis, Coaching, EngineClient } from './contracts.ts';
 import type { Move } from '../src/index.ts';
 
 export function createEngine(): EngineClient {
@@ -23,6 +23,15 @@ export function createEngine(): EngineClient {
         analysisLane.run({
           request: { type: 'analyse', id: ++nextId, state, timeMs: options.timeMs ?? ANALYSIS_TIME_MS },
           done: (response) => (response.type === 'analysis' ? resolve(response.analysis) : reject(failure(response))),
+          abort: () => resolve(null),
+        });
+      });
+    },
+    coach(state, options = {}) {
+      return new Promise<Coaching | null>((resolve, reject) => {
+        analysisLane.run({
+          request: { type: 'coach', id: ++nextId, state, timeMs: options.timeMs ?? ANALYSIS_TIME_MS },
+          done: (response) => (response.type === 'coaching' ? resolve(response.coaching) : reject(failure(response))),
           abort: () => resolve(null),
         });
       });

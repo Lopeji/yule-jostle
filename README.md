@@ -67,9 +67,16 @@ npm run check                                  # typecheck + tests
 `npm run web` serves the game at http://localhost:5173 and rebuilds it every
 time you reload. Click a square to hang a bell or place a piece; choose
 between snowball and snowman beside the board. Pick your side, who starts and
-the computer's strength (easy, medium, hard or master), or play two people on
-one screen. Master is the trained network (see below), and thinks for up to
-three seconds a move. An evaluation bar beside the board shows who the engine thinks is
+the computer's strength (easy, medium, hard or master), play two people on
+one screen, or watch two computers play each other at levels you pick for each
+(Pause holds the game, Undo steps back one move). Master is the trained network
+(see below), and thinks for up to three seconds a move.
+
+**Show coach** turns on the network's view of the position. Squares it likes
+are shaded gold, the bigger ones labelled with their share of its search, and
+its favourite outlined. The evaluation bar shows each side's chance of winning
+in place of the search's score. A line under the board gives the chances, how
+the game will most likely end and when, and the moves it would play. An evaluation bar beside the board shows who the engine thinks is
 ahead: a captured bell or a snowman is worth about 0.9, and `W3` means a
 forced win in three turns.
 

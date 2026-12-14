@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import { buildPage, buildWorker } from '../scripts/web.ts';
 import { applyMove, createGame, legalMoves } from '../src/index.ts';
-import { loadNetwork, networkMove } from '../src/net.ts';
+import { loadNetwork, networkMove, networkView } from '../src/net.ts';
 
 test('the browser game builds into one self-contained page', async () => {
   const page = await buildPage();
@@ -47,4 +47,10 @@ test('the built worker loads its network, and master plays it', async () => {
   vm.runInContext(`self.onmessage({ data: JSON.parse(${JSON.stringify(JSON.stringify(request))}) })`, context, { timeout: 20_000 });
   const net = loadNetwork(readFileSync(new URL('../models/pilot-2026-12-14.ynet', import.meta.url)));
   assert.deepEqual(messages[1], { type: 'move', id: 1, move: networkMove(net, state, 16) });
+
+  // The coach, the same way: the network's view after 16 simulations.
+  const coach = { type: 'coach', id: 2, state, timeMs: 1500 };
+  vm.runInContext(`self.onmessage({ data: JSON.parse(${JSON.stringify(JSON.stringify(coach))}) })`, context, { timeout: 20_000 });
+  const expected = JSON.parse(JSON.stringify(networkView(net, state, 16)));
+  assert.deepEqual(messages[2], { type: 'coaching', id: 2, coaching: expected });
 });

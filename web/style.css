@@ -439,6 +439,34 @@ body.is-thinking #board {
   opacity: 0.5;
 }
 
+/* The coach's heat map: shading set per square by an opacity on its group. */
+#board .heat-cell {
+  fill: var(--gold);
+}
+
+#board .heat-band {
+  stroke: var(--gold);
+  stroke-width: 70;
+  stroke-linecap: round;
+  fill: none;
+}
+
+#board .heat-top {
+  fill: none;
+  stroke: var(--gold);
+  stroke-width: 5;
+}
+
+#board .heat-label {
+  font: 800 22px var(--font-ui);
+  fill: var(--gold);
+  stroke: var(--night-0);
+  stroke-width: 6;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  pointer-events: none;
+}
+
 #board .cursor {
   fill: none;
   stroke: #ffffff;
@@ -753,6 +781,32 @@ kbd {
 .preview.notice {
   color: var(--gold);
   font-weight: 700;
+}
+
+.coach {
+  padding: 10px 14px;
+  border: 1px solid var(--edge-soft);
+  border-left: 4px solid var(--gold);
+  border-radius: 12px;
+  background: var(--card);
+  font-size: 15px;
+}
+
+.coach p {
+  margin: 0;
+}
+
+.coach p + p {
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.coach .frost {
+  color: var(--frost);
+}
+
+.coach .holly {
+  color: var(--holly);
 }
 
 .choices {

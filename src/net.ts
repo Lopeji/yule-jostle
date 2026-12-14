@@ -11,7 +11,7 @@
 import { DEFAULT_CONFIG } from './config.ts';
 import { CHOOSE, HANG, OVER, PLACE, coreFor, decodeMove, fromState, legalCodes, play } from './core.ts';
 import type { Core, Pos } from './core.ts';
-import type { Config, GameState, Move } from './types.ts';
+import type { Config, GameState, Move, Player } from './types.ts';
 
 const PLANES = 25;
 const LEVEL_PLANES = 4;
@@ -374,6 +374,8 @@ export interface NetSearchResult {
   /** What the network said about the root before searching. */
   readonly root: NetOutput | null;
   readonly searched: boolean;
+  /** How many simulations the search ran (fewer than asked for when `timeMs` cut it short). */
+  readonly simulations: number;
 }
 
 /** Sequential halving: how many visits the root move chosen at each simulation should already have. */
@@ -517,7 +519,7 @@ export function netSearch(core: Core, pos: Pos, net: Network, settings: NetSearc
   let { simulations } = settings;
   const legal = legalCodes(core, pos);
   if (legal.length === 0) throw new RangeError('The game is over: there is no move to make');
-  if (legal.length === 1) return { move: legal[0], legal, policy: [1], value: 0, root: null, searched: false };
+  if (legal.length === 1) return { move: legal[0], legal, policy: [1], value: 0, root: null, searched: false, simulations: 0 };
   const root = new SearchNode(pos);
   const started = performance.now();
   const rootOut = net.evaluate(core, pos);
@@ -579,7 +581,57 @@ export function netSearch(core: Core, pos: Pos, net: Network, settings: NetSearc
   const policy = Array.from(z, (v) => v / sum);
   const raw = root.rawCompletedQ();
   const value = policy.reduce((acc, p, i) => acc + p * raw[i], 0);
-  return { move: legal[argmax(score)], legal, policy, value, root: rootOut, searched: true };
+  return { move: legal[argmax(score)], legal, policy, value, root: rootOut, searched: true, simulations };
+}
+
+/** What the network makes of a position after searching it: the coach in the browser game. */
+export interface NetView {
+  /** The player to move. */
+  readonly player: Player;
+  /** Every legal move, with its share of the search's policy (they add up to 1), highest first. */
+  readonly moves: readonly { readonly move: Move; readonly share: number }[];
+  /** Each player's chance of winning, and the chance of a draw. They add up to 1. */
+  readonly chances: { readonly frost: number; readonly holly: number; readonly draw: number };
+  /** How the game is likely to end: parade, family, jingle or draw. */
+  readonly endings: Readonly<Record<string, number>>;
+  /** About how many more turns the game will last. */
+  readonly turnsLeft: number;
+  readonly simulations: number;
+}
+
+/**
+ * Search `state` and report what the network makes of it. The chances
+ * combine the searched value (wins minus losses, for the player to move) with
+ * the outcome head's chance of a draw.
+ */
+export function networkView(net: Network, state: GameState, settings: number | NetSearchSettings): NetView {
+  const core = coreFor(state.config);
+  if (!net.supports(state.config)) throw new RangeError('The network was trained for the standard rules only');
+  const pos = fromState(core, state);
+  const s = typeof settings === 'number' ? { simulations: settings } : settings;
+  const result = netSearch(core, pos, net, s);
+  const out = result.root ?? net.evaluate(core, pos);
+  const value = result.searched ? result.value : out.value;
+  const draw = Math.min(Math.max(out.outcome.draw ?? 0, 0), 1);
+  const win = Math.max((1 - draw + value) / 2, 0);
+  const loss = Math.max((1 - draw - value) / 2, 0);
+  const total = win + loss + draw || 1;
+  const mover = state.turn;
+  const moves = result.legal
+    .map((code, i) => ({ move: decodeMove(core, code), share: result.policy[i] }))
+    .sort((a, b) => b.share - a.share);
+  return {
+    player: mover,
+    moves,
+    chances: {
+      frost: (mover === 'frost' ? win : loss) / total,
+      holly: (mover === 'holly' ? win : loss) / total,
+      draw: draw / total,
+    },
+    endings: out.outcome,
+    turnsLeft: out.turnsLeft,
+    simulations: result.simulations,
+  };
 }
 
 /** Pick a move for `state` with the network: a number of simulations, or full search settings. */

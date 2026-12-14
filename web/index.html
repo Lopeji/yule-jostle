@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Yule Jostle</title>
-<meta name="claude:search" content="Yule Jostle is a festive two-player strategy board game you play in the browser. Place snowballs on a stepped snowy tree, jostle the neighbouring pieces, build snowmen and capture your opponent's bells, playing against a computer opponent or a friend on the same screen. An evaluation bar like the ones on chess sites shows who is ahead.">
+<meta name="claude:search" content="Yule Jostle is a festive two-player strategy board game you play in the browser. Place snowballs on a stepped snowy tree, jostle the neighbouring pieces, build snowmen and capture your opponent's bells, playing against a computer opponent or a friend on the same screen, or watching two computers play. An evaluation bar like the ones on chess sites shows who is ahead, and a coach shades the moves a trained network likes.">
 <meta name="color-scheme" content="dark">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -56,10 +56,17 @@
         <p id="preview" class="preview"></p>
       </div>
 
+      <div id="coach" class="coach" aria-live="polite" hidden>
+        <p id="coach-odds" class="coach-odds"></p>
+        <p id="coach-moves" class="coach-moves"></p>
+      </div>
+
       <div class="controls">
         <button type="button" id="undo" class="btn">Undo</button>
         <button type="button" id="swap" class="btn">Switch sides</button>
+        <button type="button" id="pause" class="btn btn-toggle" aria-pressed="false" hidden>Pause</button>
         <button type="button" id="best" class="btn btn-toggle" aria-pressed="false">Show best move</button>
+        <button type="button" id="coach-toggle" class="btn btn-toggle" aria-pressed="false" title="The trained network's view: a heat map of the moves it likes, and its chances">Show coach</button>
       </div>
     </section>
 
@@ -83,6 +90,7 @@
             <legend>Opponent</legend>
             <label><input type="radio" id="mode-computer" name="mode" value="computer" checked><span>Computer</span></label>
             <label><input type="radio" id="mode-two" name="mode" value="two"><span>Pass and play</span></label>
+            <label><input type="radio" id="mode-watch" name="mode" value="watch"><span>Watch</span></label>
           </fieldset>
           <fieldset class="seg" id="fs-side">
             <legend>You play</legend>
@@ -100,6 +108,20 @@
             <label><input type="radio" id="level-medium" name="level" value="medium" checked><span>Medium</span></label>
             <label><input type="radio" id="level-hard" name="level" value="hard"><span>Hard</span></label>
             <label title="The trained network"><input type="radio" id="level-master" name="level" value="master"><span>Master</span></label>
+          </fieldset>
+          <fieldset class="seg" id="fs-level-frost" hidden>
+            <legend>Frost plays at</legend>
+            <label><input type="radio" id="level-frost-easy" name="level-frost" value="easy"><span>Easy</span></label>
+            <label><input type="radio" id="level-frost-medium" name="level-frost" value="medium"><span>Medium</span></label>
+            <label><input type="radio" id="level-frost-hard" name="level-frost" value="hard"><span>Hard</span></label>
+            <label><input type="radio" id="level-frost-master" name="level-frost" value="master" checked><span>Master</span></label>
+          </fieldset>
+          <fieldset class="seg" id="fs-level-holly" hidden>
+            <legend>Holly plays at</legend>
+            <label><input type="radio" id="level-holly-easy" name="level-holly" value="easy"><span>Easy</span></label>
+            <label><input type="radio" id="level-holly-medium" name="level-holly" value="medium"><span>Medium</span></label>
+            <label><input type="radio" id="level-holly-hard" name="level-holly" value="hard" checked><span>Hard</span></label>
+            <label><input type="radio" id="level-holly-master" name="level-holly" value="master"><span>Master</span></label>
           </fieldset>
           <button type="submit" id="start" class="btn btn-primary">Start new game</button>
         </form>

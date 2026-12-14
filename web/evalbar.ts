@@ -1,10 +1,12 @@
 /**
  * A chess-site style evaluation bar. The bottom player's colour fills from the
  * bottom (from the left when the bar lies horizontally on narrow screens);
- * the label sits at the leading side's end.
+ * the label sits at the leading side's end. With the coach on, it shows the
+ * network's chances instead: the fill is each side's expected share of the
+ * points, and the label the leader's chance of winning.
  */
 import type { Analysis, Player } from '../src/index.ts';
-import type { EvalBar } from './contracts.ts';
+import type { Coaching, EvalBar } from './contracts.ts';
 
 /**
  * Score scale. Tuning found that a score of s wins about 1 / (1 + e^(-s / 1.71))
@@ -32,15 +34,40 @@ export function createEvalBar(container: HTMLElement): EvalBar {
   const track = container.querySelector<HTMLElement>('.eb-track')!;
   const label = container.querySelector<HTMLElement>('.eb-label')!;
   const depth = container.querySelector<HTMLElement>('.eb-depth b')!;
+  const depthName = container.querySelector<HTMLElement>('.eb-depth span')!;
 
   let bottom: Player = 'frost';
   let last: Analysis | null = null;
+  let coaching: Coaching | null = null;
   let waiting = true;
+
+  function paintCoach(c: Coaching, top: Player): void {
+    const mine = c.chances[bottom];
+    const theirs = c.chances[top];
+    const fill = 100 * (mine + c.chances.draw / 2);
+    const leader: Player | null = Math.abs(mine - theirs) < 0.01 ? null : mine > theirs ? bottom : top;
+    const pct = (p: number) => `${Math.round(100 * p)}%`;
+    container.style.setProperty('--eb-fill', fill.toFixed(2));
+    label.textContent = pct(leader ? c.chances[leader] : mine);
+    label.dataset.end = leader === top ? 'top' : 'bottom';
+    depthName.textContent = 'coach';
+    depth.textContent = '';
+    const spoken = `Frost wins ${pct(c.chances.frost)}, Holly ${pct(c.chances.holly)}, draw ${pct(c.chances.draw)}`;
+    track.setAttribute('aria-valuenow', fill.toFixed(0));
+    track.setAttribute('aria-label', `Coach: ${spoken}`);
+    track.title = `Coach: ${spoken} · ${c.simulations} positions searched`;
+  }
 
   function paint(): void {
     container.dataset.bottom = bottom;
     container.classList.toggle('waiting', waiting);
+    container.classList.toggle('coaching', coaching !== null);
     const top: Player = bottom === 'frost' ? 'holly' : 'frost';
+    if (coaching) {
+      paintCoach(coaching, top);
+      return;
+    }
+    depthName.textContent = 'depth';
     if (!last) {
       container.style.setProperty('--eb-fill', '50');
       label.textContent = '';
@@ -94,7 +121,13 @@ export function createEvalBar(container: HTMLElement): EvalBar {
       } else {
         waiting = false;
         last = analysis;
+        coaching = null;
       }
+      paint();
+    },
+    coach(c) {
+      waiting = false;
+      coaching = c;
       paint();
     },
     setOrientation(player) {
