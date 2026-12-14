@@ -267,22 +267,43 @@ EU-RO-1.
 Stock is "low" for most cards, so check it again with the same read on the
 day.
 
+**Re-read on 2026-12-14**, requiring at least 24 vCPUs per GPU and a CUDA
+12.8 host or newer:
+
+| GPU | $/h (secure) | Stock | Min vCPUs | Where |
+| --- | --- | --- | --- | --- |
+| RTX 3090 (24 GB) | 0.50 | Low | 32 | EU-CZ-1 |
+| RTX PRO 4000 (24 GB) | 0.57 | Low | 32 | EU-RO-1 |
+| RTX PRO 4500 (32 GB) | 0.72 | High | 25 | EU-CZ-1 (low), EU-RO-1 (medium) |
+| RTX 5090 (32 GB) | 1.39 | Low | 48 | EUR-IS-1 |
+
+With that many vCPUs, the A40 and RTX 4090 showed no stock.
+
+The data-centre read (`list-data-centers`) shows that EU-CZ-1 offers no
+network volumes. A 3090 pod there keeps its data on its own volume disk
+instead: $0.10 per GB-month while running and $0.20 while stopped. That disk
+survives stopping the pod, which is all the pilot needs. EU-RO-1 has network
+volumes at $0.09 per GB-month, should the main run need a pod it can replace.
+
 ### Setup
 
-1. **Container:** a Docker image from `runpod/pytorch` with the repo, Node 22+
-   (for the head-start games and the TypeScript checks) and `train/`
-   installed. Pin the pod's CUDA floor to 12.8.
-2. **Storage:** a network volume in the pod's data centre holds the replay
-   buffer, checkpoints and reports. The pod can be stopped or replaced without
-   losing the run.
-3. **Running:** the run is one command (`python -m train.run --config
-   configs/main.yaml`) in `tmux`. It resumes from the last checkpoint on the
-   volume, so a restarted pod carries on.
-4. **Logs:** TensorBoard logs go to the volume, for losses, games per hour and
-   yardstick Elo. They can be viewed through the pod's HTTP port.
-5. **Stopping:** stop the pod when the stop rule fires; the volume keeps
-   everything. Copy the final network into the repo as `web/model.bin` and its
-   reports into `docs/strategy/`.
+The pod runs Runpod's PyTorch image. Nothing needs building:
+
+1. **Code:** the repository goes to `/workspace/yule-jostle`, by `git clone`
+   with a read-only token or by `runpodctl send`.
+2. **Install and check:** `train/runpod/setup.sh` installs Node 24. It then
+   re-checks the Python rules against fresh TypeScript traces on the pod.
+3. **Pilot:** `train/runpod/pilot.sh`, run in `tmux`, does three things:
+   - plays the head-start games on every core;
+   - pre-trains, then trains for 1.5 hours;
+   - stops the pod.
+4. **Where data goes:** everything is written under `/workspace/data`.
+5. **Logs:** `log.jsonl` has a line per iteration (losses, games per second)
+   and per evaluation (score and Elo against the yardstick).
+6. **Resuming:** a stopped pod resumes from its last checkpoint when the run
+   is started again.
+7. **At the end:** copy the final network into the repo for the browser, and
+   its reports into `docs/strategy/`.
 
 ### Compute and cost
 
@@ -291,14 +312,18 @@ are from the catalog reads above.
 
 | Step | Work | Time (estimate) | Cost at the read price |
 | --- | --- | --- | --- |
-| **Pilot** | 1–2 h on the RTX 3090 pod. Measures games per hour, GPU and CPU use, and whether the network beats depth-2 search after pre-training. | 2 h | ≈ $1 |
+| **Pilot** | RTX 3090 pod at $0.50 an hour, in five steps: about 10 min of setup and a quick check; about 15 min of 6,000 head-start games; pre-training; 1.5 h of self-play; then evaluations. It measures games per hour, GPU and CPU use, and whether the network beats depth-2 search. A hard cap stops the pod after 3 h. | 2–2.5 h (3 h at most) | ≈ $1.00–1.25 (at most $1.50), plus pennies for the disk |
 | **Head-start games** | 50k games at depth 3, about 3–4 s of CPU each (measured on a laptop), on a 32-vCPU cpu3c pod at 32 × $0.03 an hour | ≈ 2 h | ≈ $2 |
 | **Main run** | About 500k–1M self-play games of about 65 turns, each turn 1–3 decisions of 32 simulations. Guessed at 15–30 games/s on 32 vCPUs, plus training | 10–30 h | ≈ $5–15 |
 | **Analysis** | 2,000+ strong games at 400 simulations, and the reports | 3–6 h | ≈ $2–3 |
 | **Margin** | Restarts, a second run with fixes | | ≈ $15 |
 | **Total** | | | **under $50** |
 
-The biggest unknown is how fast the Python self-play is. If the pilot shows
+The biggest unknown is how fast the Python self-play is. On the laptop, the
+search's own Python code manages about 1,300 simulations a second per core,
+without the network. 28 workers on the pod would then give roughly
+35,000–70,000 simulations a second: 20–40 games a second, if the GPU keeps
+up. If the pilot shows
 fewer than 10 games/s:
 - first, run the rules and tree search in Numba or as batched NumPy;
 - the bigger step is a JAX port in which thousands of games run at once on the
@@ -313,9 +338,9 @@ fewer than 10 games/s:
 | # | What | Where | Done when |
 | --- | --- | --- | --- |
 | 0 | Fast verified rules, search, arena, tuned evaluation | Laptop | ✅ Done (this change) |
-| 1 | Python rules port with trace tests and symmetry tables | Laptop | The trace replay is identical on 5,000 games; CI runs it |
-| 2 | Network, Gumbel search, self-play and trainer, smoke-tested | Laptop CPU | A 30-minute CPU run beats random 95%+ and greedy 60%+ |
-| 3 | Head-start games and pre-training | cpu3c pod + laptop | The pre-trained network at 128 simulations beats depth-2 search |
+| 1 | Python rules port with trace tests and symmetry tables | Laptop | ✅ 5,000 games (195,479 moves) replay identically; CI replays 1,000 on every push |
+| 2 | Network, Gumbel search, self-play and trainer, smoke-tested | Laptop CPU | Built, and the whole loop runs. A 7-minute CPU run with a tiny network drew 10–10 with greedy after pre-training. It then won 15–5 in two 20-game checks after self-play. That is too few games to call it learning, and the planned 30-minute test hasn't been run. |
+| 3 | Head-start games and pre-training | Pod | Built and tried on the laptop with 600 depth-2 games (10–10 against greedy after pre-training). On the pod: the pre-trained network at 128 simulations beats depth-2 search |
 | 4 | Pilot on Runpod | RTX 3090 pod | Measured games/hour and $/hour; the cost table updated with them |
 | 5 | Main run | RTX 3090 pod | The stop rule fires; the final network beats `timed:1000` by a clear margin |
 | 6 | Strategy reports | Pod + laptop | The seven analyses above written up in `docs/strategy/` |

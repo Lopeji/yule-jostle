@@ -1,0 +1,24 @@
+{
+  "run": {
+    "iterations": 1000,
+    "max_hours": 1.5,
+    "games_per_iteration": 384,
+    "steps_per_iteration": 100,
+    "buffer": 250000,
+    "workers": 28,
+    "concurrent_per_worker": 64,
+    "device": "cuda",
+    "selfplay_device": "cuda",
+    "checkpoint_every": 5,
+    "eval_every": 5,
+    "eval_games": 40,
+    "eval_opponent": "minimax:2",
+    "eval_simulations": 128,
+    "teacher": "data/teacher-d3-*.jsonl.gz",
+    "teacher_steps": 3000
+  },
+  "net": { "channels": 64, "blocks": 6 },
+  "search": { "simulations": 32, "max_considered": 16 },
+  "selfplay": { "random_opening_share": 0.1 },
+  "train": { "batch": 1024, "lr": 0.002 }
+}

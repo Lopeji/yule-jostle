@@ -208,6 +208,9 @@ scripts/web.ts        serves or builds the browser game
 scripts/selfplay.ts   computer-vs-computer statistics
 scripts/arena.ts      strength matches between two players
 scripts/tune.ts       fits the evaluation weights to self-play results
+scripts/export-traces.ts, teacher-games.ts, move-server.ts
+                      data for and from the Python training code
+train/                self-play training for a network (Python, PyTorch)
 docs/                 the plan for a self-taught network
 test/                 node:test suites, one test per rule
 ```
