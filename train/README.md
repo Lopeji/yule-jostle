@@ -44,3 +44,5 @@ against the yardstick (`minimax:2` by default). Starting the same command again
 resumes from `runs/<name>/latest.pt`.
 
 On a Runpod pod: `bash train/runpod.sh pilot` (see the script's header).
+
+On the Arnes cluster (SLING): `bash train/hpc/arnes.sh` on the login node. Every step, from getting an account to collecting the results, is in [hpc/ARNES.md](hpc/ARNES.md).
