@@ -6,10 +6,14 @@ one command. It follows the SLING course "Osnove superračunalništva"
 guides at https://doc.sling.si/navodila/.
 
 What runs where:
-- **The login node** (`hpc-login.arnes.si`): `train/hpc/arnes.sh` downloads
-  Node 24 and a PyTorch container image, then submits the job. These are the
-  only steps that need the internet.
-- **A GPU node** (partition `gpu`, one H100): `train/hpc/arnes.sbatch` does
+- **The login node** (`hpc-login.arnes.si`): you type
+  `bash train/hpc/arnes.sh` there, but it does no work there itself. It only
+  checks which files exist, then calls `srun` and `sbatch`.
+- **A compute node, through `srun`** (the first time only): the setup
+  (`arnes.sh --setup`) downloads Node 24, pulls the PyTorch container image
+  and builds its `.sif` file, and installs pytest. This is the only step that
+  needs the internet.
+- **A GPU node, through `sbatch`** (partition `gpu`, one H100): `train/hpc/arnes.sbatch` does
   the work in four steps:
   1. It checks that the Python rules match the TypeScript ones.
   2. It plays 6,000 head-start games with the alpha-beta engine (depth 3).
@@ -56,15 +60,32 @@ git clone https://github.com/Lopeji/yule-jostle.git
 cd yule-jostle
 ```
 
+**Or copy it from your own computer**, if you cloned it there (e.g. on
+Windows, in `cmd`, from the folder that holds `yule-jostle`):
+```bat
+cd yule-jostle
+git archive --format=tar.gz -o ..\yule.tar.gz --prefix=yule-jostle/ main
+cd ..
+scp yule.tar.gz <username>@hpc-login.arnes.si:
+ssh <username>@hpc-login.arnes.si "tar xzf yule.tar.gz"
+```
+
 ## 3. Train: one command
 
 ```sh
 bash train/hpc/arnes.sh
 ```
 
-The first time, it downloads about 30 MB of Node and pulls a PyTorch image of
-a few GB. This takes 5–15 minutes, and later runs skip it. Then it submits the
-job and prints the commands to watch it.
+The first time, it runs the setup on a compute node with `srun` (8 cores,
+32 GB, at most 2 hours). The setup downloads about 30 MB of Node and pulls a
+PyTorch image of a few GB. The step "Creating SIF file" takes a while and
+prints nothing; leave it running. Keep the terminal open until the setup is
+done: closing it stops `srun`. Later runs skip the setup. Then it submits the
+GPU job with `sbatch` and prints the commands to watch it.
+
+If you start the script inside a Slurm allocation that you already have
+(e.g. `srun ... bash train/hpc/arnes.sh pilot`), it runs the setup right
+there instead of calling `srun` again.
 
 The default is a 24-hour run named `arnes`. Shorter or named runs:
 ```sh
@@ -78,7 +99,9 @@ HOURS=2 bash train/hpc/arnes.sh pilot     # a 2-hour pilot run named "pilot"
 | `IMAGE` | `docker://pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime` | The container. |
 | `TEACHER_GAMES` | 6000 | Head-start games (depth 3) for pre-training. Played once per checkout, into `train/data/`. |
 | `CONFIG` | `arnes.json` | The run's settings: network size, simulations, games per iteration, evaluation. A file in `train/configs/`. |
-| `SBATCH_EXTRA` | — | Extra Slurm options, e.g. `"--reservation=<name>"` or `"--constraint=h100"`. |
+| `SBATCH_EXTRA` | — | Extra Slurm options for the GPU job, e.g. `"--reservation=<name>"` or `"--constraint=h100"`. |
+| `SETUP_CPUS` | 8 | Cores for the setup step. |
+| `SETUP_EXTRA` | — | Extra `srun` options for the setup step, e.g. `"--partition=<name>"`. |
 | `YULE_CACHE` | `~/.cache/yule-jostle` | Where Node, the image and pytest are kept. |
 
 ## 4. Watch it
@@ -143,9 +166,17 @@ What to look for in `log.jsonl`:
   quota. Put the cache somewhere with more room, e.g.
   `YULE_CACHE=/path/with/space bash train/hpc/arnes.sh`. The job then binds
   that folder into the container.
-- **`apptainer: command not found`** on the login node: try
+- **`apptainer: command not found`** in the setup: try
   `module load apptainer`, or `singularity` in its place. Ask SLING support
   (https://www.sling.si/tehnicna-podpora) if neither exists.
+- **The setup can't download anything** (a `curl` or `apptainer pull`
+  network error on the compute node): that node has no internet. Don't fall
+  back to the login node; ask SLING support where downloads and image builds
+  should run, and pass the partition they name with
+  `SETUP_EXTRA="--partition=<name>"`.
+- **The setup was stopped** (time limit, Ctrl+C, a closed terminal): run the
+  same command again. A half-built image is left as `*.sif.part` and is
+  rebuilt from scratch.
 - **The rules check fails** (pytest errors at the start): don't train. The
   Python and TypeScript rules disagree; report it with the output file.
 - **A workshop reservation:** add
@@ -154,11 +185,14 @@ What to look for in `log.jsonl`:
 ## What has been tested, and what hasn't
 
 - **Tested off the cluster:**
-  - `arnes.sh`: the Node download and its checksum check, and the `sbatch`
-    options it builds. Apptainer and `sbatch` were stand-ins.
+  - `arnes.sh`: the Node download and its checksum check, the setup through
+    `srun` (and directly, inside an allocation), a failed image pull stopping
+    before `sbatch`, and the `sbatch` options it builds. Apptainer, `srun` and
+    `sbatch` were stand-ins.
   - The whole job script, with a tiny config on CPU, through a stand-in for
     `apptainer exec` that binds the folders: the rules check, the head-start
     games, pre-training, self-play and the final match.
-- **Not tested yet:** a real Arnes login, the image pull, GPU access in the
+- **Not tested yet:** a real Arnes login, whether compute nodes can reach the
+  internet for the setup, the image pull, GPU access in the
   container, and the speed on an H100. The first run should be a short pilot
   (`HOURS=2`) to check them.

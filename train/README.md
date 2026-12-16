@@ -95,7 +95,8 @@ score against `minimax:2`. Those numbers set the budget for the main run.
 
 ## Running on the Arnes cluster (SLING)
 
-One command on the login node, `bash train/hpc/arnes.sh`, downloads what it
-needs and submits a GPU job that runs the rules check, the head-start games and
+One command typed on the login node, `bash train/hpc/arnes.sh`, sets up on a
+compute node with `srun` (the first time only) and submits a GPU job with
+`sbatch` that runs the rules check, the head-start games and
 the training (`configs/arnes.json`). Every step, from getting an account to
 collecting the results, is in [hpc/ARNES.md](hpc/ARNES.md).
